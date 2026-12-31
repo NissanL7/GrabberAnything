@@ -81,6 +81,12 @@ test('remote glTF loaders reject file dependencies before reading them', async (
   });
   await assert.rejects(loaders.loadBuffer('file:///etc/passwd'), (error) => error.code === 'dependency_scheme_blocked');
   assert.equal(called, false);
+  await assert.rejects(gltfToGlb(Buffer.from(JSON.stringify({
+    asset: { version: '2.0' }, buffers: [{ uri: 'file:///etc/passwd', byteLength: 4 }],
+  })), 'https://models.test/a.gltf', {
+    loadBuffer: async () => { called = true; return { buffer: Buffer.alloc(4) }; },
+  }), (error) => error.code === 'dependency_scheme_blocked');
+  assert.equal(called, false);
 });
 
 test('local glTF conversion can use a local buffer dependency', async () => {

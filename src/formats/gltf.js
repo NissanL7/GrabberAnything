@@ -77,6 +77,10 @@ export async function gltfToGlb(buffer, sourceUrl, context = {}) {
 
   async function load(uri) {
     const resolved = resolveUri(uri, sourceUrl);
+    const remoteSource = /^https?:\/\//i.test(String(sourceUrl || ''));
+    if (remoteSource && !resolved.startsWith('data:') && !/^https?:\/\//i.test(resolved)) {
+      throw new FormatError('dependency_scheme_blocked', `Remote glTF document cannot load ${resolved}`);
+    }
     if (cache.has(resolved)) return cache.get(resolved);
     let response;
     if (resolved.startsWith('data:')) {
