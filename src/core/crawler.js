@@ -15,10 +15,11 @@ import {
   extractManifestAssets,
   extractSitemapUrls,
   matchesTypes,
+  INBOX_API_RE,
 } from '../discovery/extract.js';
 import { captureWithCdp } from '../discovery/cdp.js';
 
-const TEXT_PARSE_FORMATS = new Set(['css', 'js', 'gltf', 'json', 'mtl', 'xml', 'svg', 'dae', 'html', 'htm']);
+const TEXT_PARSE_FORMATS = new Set(['css', 'js', 'gltf', 'json', 'mtl', 'xml', 'svg', 'dae', 'html', 'htm', 'eml', 'mbox', 'emlx']);
 
 function errorInfo(error, fallback = 'request_failed') {
   const value = error || {};
@@ -197,7 +198,7 @@ export class Grabber {
     if (this.visitedText.has(record.url) || !TEXT_PARSE_FORMATS.has(record.format)) return;
     if (record.format === 'css' && !this.options.deepCss) return;
     if (record.format === 'js' && !this.options.deepJs) return;
-    if (['gltf', 'json', 'mtl', 'xml', 'svg', 'dae'].includes(record.format) && !this.options.followManifests) return;
+    if (['gltf', 'json', 'mtl', 'xml', 'svg', 'dae', 'eml', 'mbox', 'emlx'].includes(record.format) && !this.options.followManifests) return;
     this.visitedText.add(record.url);
     const response = await this.fetchText(record.url);
     if (!response) return;
@@ -215,7 +216,9 @@ export class Grabber {
       found = extractCssAssets(response.text, record.url, this.options);
     } else if (format === 'js') {
       found = extractJsAssets(response.text, record.url, this.options);
-    } else if (format === 'gltf' || format === 'json' || format === 'xml' || format === 'svg' || format === 'dae') {
+    } else if (format === 'gltf' || format === 'json' || format === 'xml' || format === 'svg' || format === 'dae' || format === 'eml' || format === 'mbox' || format === 'emlx') {
+      // For messages the manifest fallback scans the raw text/HTML part for
+      // href/src references (attachment links, inline images).
       found = extractManifestAssets(response.text, record.url, format, this.options);
     } else if (format === 'mtl') {
       const re = /^map_Kd\s+(.+)$/gim;
@@ -260,6 +263,10 @@ export class Grabber {
         const classified = classifyUrl(url);
         if (classified.category !== 'other' || classified.format !== 'unknown') {
           records.push({ url, source: 'cdp', sourceUrl: target, depth: 0 });
+        } else if (INBOX_API_RE.test(new URL(url).pathname)) {
+          // JS-polled inbox endpoints are extensionless; record them as JSON
+          // data so the response is parsed for message/download URLs.
+          records.push({ url, source: 'cdp', sourceUrl: target, depth: 0, category: 'data', format: 'json', keepUnknown: true });
         } else if (this.options.crawlPages) {
           await this.enqueuePage(url, 1, 'cdp');
         }

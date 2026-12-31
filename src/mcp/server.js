@@ -4,7 +4,7 @@ import { grab, discover, grabUrl } from '../core/crawler.js';
 import { convertTarget, formatCatalog, inspectTarget } from '../core/target.js';
 import { compactJson, evidence, failure } from '../core/evidence.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const PROTOCOL_VERSION = '2024-11-05';
 const MODERN_PROTOCOL_VERSION = '2026-07-28';
 const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
@@ -13,7 +13,7 @@ const SUPPORTED_VERSIONS = [MODERN_PROTOCOL_VERSION, ...LEGACY_VERSIONS];
 
 const optionProperties = {
   outDir: { type: 'string', description: 'Output directory; default ./grabbed' },
-  types: { type: 'array', items: { type: 'string' }, description: 'Asset categories to download; discovery still follows text references' },
+  types: { type: 'array', items: { type: 'string' }, description: 'Asset categories to download (model, texture, image, audio, video, font, style, script, data, document, archive, email; mail/message alias email); discovery still follows text references' },
   concurrency: { type: 'integer', minimum: 1, maximum: 32 },
   timeout: { type: 'integer', minimum: 500 },
   retries: { type: 'integer', minimum: 0, maximum: 5 },

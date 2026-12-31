@@ -78,6 +78,14 @@ export const EXTENSIONS = Object.freeze({
   pptx: ['document', 'pptx'],
   txt: ['document', 'txt'],
   md: ['document', 'md'],
+  // Email messages are first-class assets (e.g. archiving your own
+  // disposable-inbox export). `.msg` is binary Outlook; the rest are text.
+  eml: ['email', 'eml'],
+  mbox: ['email', 'mbox'],
+  msg: ['email', 'msg'],
+  emlx: ['email', 'emlx'],
+  ics: ['data', 'ics'],
+  vcf: ['data', 'vcf'],
   json: ['data', 'json'],
   xml: ['data', 'xml'],
   csv: ['data', 'csv'],
@@ -108,7 +116,7 @@ export const MODEL_FORMATS = new Set([
 export const TEXT_FORMATS = new Set([
   'gltf', 'obj', 'mtl', 'dae', 'usda', 'ifc', 'step', 'iges', 'md5mesh',
   'md5anim', 'css', 'js', 'json', 'xml', 'csv', 'yaml', 'svg', 'txt', 'md',
-  'glsl', 'wgsl', 'hlsl', 'stl', 'ply', 'x',
+  'glsl', 'wgsl', 'hlsl', 'stl', 'ply', 'x', 'eml', 'mbox', 'emlx', 'ics', 'vcf',
 ]);
 
 const MIME_FORMATS = Object.freeze({
@@ -126,6 +134,9 @@ const MIME_FORMATS = Object.freeze({
   'application/font-woff': 'woff', 'application/font-woff2': 'woff2',
   'text/html': 'html', 'text/css': 'css', 'application/javascript': 'js',
   'text/javascript': 'js', 'application/json': 'json', 'application/xml': 'xml', 'text/xml': 'xml',
+  'message/rfc822': 'eml', 'message/global': 'eml',
+  'application/vnd.ms-outlook': 'msg', 'text/calendar': 'ics', 'text/vcard': 'vcf',
+  'text/x-vcard': 'vcf',
 });
 
 function formatForMime(mime, extension, fallback = 'bin') {
@@ -211,7 +222,30 @@ export function sniff(buffer, url = '', contentType = '') {
   } else if (looksLikeText(buffer)) {
     const text = buffer.subarray(0, Math.min(buffer.length, 16384)).toString('utf8');
     const trimmed = text.trimStart();
-    if (trimmed.startsWith('{') && /["']asset["']\s*:|["']buffers["']\s*:|["']meshes["']\s*:/.test(text)) {
+    // RFC 822 / mbox messages (e.g. an inbox "download as .eml" payload served
+    // from an extensionless URL). Require several header lines up front so
+    // ordinary prose/code that merely mentions "Subject:" is not misread.
+    // Only the leading header block counts: lines up to the first blank or
+    // non-header line (whitespace-led folds continue the previous header).
+    const leadingHeaderNames = (startAt) => {
+      const names = [];
+      for (const line of trimmed.split(/\r?\n/).slice(startAt, startAt + 40)) {
+        if (!line) break;
+        if (/^\s/.test(line) && names.length) continue;
+        const name = line.match(/^([A-Za-z][\w-]*):\s/)?.[1]?.toLowerCase();
+        if (!name) break;
+        names.push(name);
+      }
+      return names;
+    };
+    const mailHeaderSet = (names) => new Set(names.filter((name) => ['return-path', 'from', 'to', 'cc', 'subject', 'date', 'message-id', 'mime-version', 'content-type'].includes(name)));
+    const isMbox = /^From\s+\S+/.test(trimmed);
+    const mailHeaders = mailHeaderSet(leadingHeaderNames(isMbox ? 1 : 0));
+    if (isMbox && mailHeaders.size >= 1) {
+      format = 'mbox'; category = 'email'; confidence = 'content';
+    } else if (mailHeaders.size >= 2 && (mailHeaders.has('from') || mailHeaders.has('return-path'))) {
+      format = 'eml'; category = 'email'; confidence = 'content';
+    } else if (trimmed.startsWith('{') && /["']asset["']\s*:|["']buffers["']\s*:|["']meshes["']\s*:/.test(text)) {
       format = 'gltf'; category = 'model'; confidence = 'content';
     } else if (/^\s*(?:#\s*)?(?:v|vn|vt|f|o|g|usemtl|mtllib)\s+/m.test(text)) {
       format = 'obj'; category = 'model'; confidence = 'content';
@@ -249,6 +283,10 @@ export function sniff(buffer, url = '', contentType = '') {
     else if (mime.includes('text/html')) { format = 'html'; category = 'other'; confidence = 'mime'; }
     else if (mime.includes('json')) { format = 'json'; category = 'data'; confidence = 'mime'; }
     else if (mime.includes('xml')) { format = 'xml'; category = 'data'; confidence = 'mime'; }
+    else if (mime.includes('message/rfc822') || mime.includes('message/global')) { format = 'eml'; category = 'email'; confidence = 'mime'; }
+    else if (mime.includes('vnd.ms-outlook')) { format = 'msg'; category = 'email'; confidence = 'mime'; }
+    else if (mime.includes('text/calendar')) { format = 'ics'; category = 'data'; confidence = 'mime'; }
+    else if (mime.includes('vcard')) { format = 'vcf'; category = 'data'; confidence = 'mime'; }
   }
 
   // A known extension is useful, but binary magic wins over a wrong suffix.

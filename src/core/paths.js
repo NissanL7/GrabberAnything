@@ -16,6 +16,7 @@ export const CATEGORIES = Object.freeze([
   'document',
   'data',
   'archive',
+  'email',
   'other',
 ]);
 
