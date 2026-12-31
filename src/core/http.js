@@ -111,7 +111,7 @@ export class HttpClient {
   }
 
   /** Perform one HTTP request with timeout, retries, redirect policy, and a hard byte cap. */
-  async request(url, { maxBytes, headers = {}, timeout, retries, checkRedirectPolicy = true } = {}) {
+  async request(url, { maxBytes, headers = {}, timeout, retries, checkRedirectPolicy = true, target = false } = {}) {
     let initialOrigin;
     try {
       const parsed = new URL(url);
@@ -159,7 +159,7 @@ export class HttpClient {
             }
             // Checking policy before the next fetch is important: following a
             // redirect first would already have downloaded the protected body.
-            if (checkRedirectPolicy && !await this.isAllowed(nextUrl)) {
+            if (checkRedirectPolicy && !await this.isAllowed(nextUrl, { target })) {
               throw requestError('redirect_blocked', `Redirect blocked by robots.txt, include, or exclude policy: ${nextUrl}`, { url: currentUrl, redirectUrl: nextUrl });
             }
             if (nextOrigin !== new URL(currentUrl).origin) {
@@ -167,6 +167,15 @@ export class HttpClient {
             }
             currentUrl = nextUrl;
             continue;
+          }
+          const wafAction = String(res.headers.get('x-amzn-waf-action') || '').toLowerCase();
+          if (wafAction && /challenge|captcha|block|silent/.test(wafAction)) {
+            if (res.body) await res.body.cancel().catch(() => {});
+            const code = /challenge|captcha/.test(wafAction) ? 'waf_challenge' : 'waf_blocked';
+            throw requestError(code, `AWS WAF ${wafAction} response (HTTP ${res.status}); challenge content was not parsed`, {
+              status: res.status,
+              url: currentUrl,
+            });
           }
           if (!res.ok) {
             if (res.body) await res.body.cancel().catch(() => {});
@@ -183,6 +192,14 @@ export class HttpClient {
             throw err;
           }
           const buffer = await this.#readCapped(res, limit);
+          // A 202 with no representation is commonly an asynchronous WAF
+          // challenge. It is not a successful, inspectable asset response.
+          if (res.status === 202 && buffer.length === 0) {
+            throw requestError('empty_response', `HTTP 202 returned an empty response for ${currentUrl}`, {
+              status: res.status,
+              url: currentUrl,
+            });
+          }
           return {
             url,
             finalUrl: currentUrl,
@@ -242,7 +259,7 @@ export class HttpClient {
     } catch {
       throw requestError('invalid_url', `Invalid HTTP(S) URL: ${url}`);
     }
-    if (!await this.isAllowed(url)) {
+    if (!await this.isAllowed(url, { target: extra.target === true })) {
       const error = new Error(`URL blocked by robots.txt, include, or exclude policy: ${url}`);
       error.code = 'blocked_by_policy';
       throw error;
@@ -281,7 +298,7 @@ export class HttpClient {
     return rules;
   }
 
-  async isAllowed(url) {
+  async isAllowed(url, { target = false } = {}) {
     let parsed;
     try {
       parsed = new URL(url);
@@ -292,7 +309,9 @@ export class HttpClient {
     if (this.options.sameDomain && this.options.rootOrigin && parsed.origin !== this.options.rootOrigin) return false;
     const includes = this.options.include || [];
     const excludes = this.options.exclude || [];
-    if (includes.length && !includes.some((re) => re.test(url))) return false;
+    // Include filters select discovered assets; they must not make the seed
+    // page undiscoverable. An explicit exclude still applies to the seed too.
+    if (includes.length && !target && !includes.some((re) => re.test(url))) return false;
     if (excludes.some((re) => re.test(url))) return false;
     if (!this.options.respectRobots) return true;
     try {

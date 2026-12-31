@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import { classifyUrl, extensionOf, isModelFormat, sniff } from '../formats/detect.js';
 import { normalizeUrl, parseSrcset } from '../utils/url.js';
 
-const ASSET_EXTENSION_RE = /\.(?:glb|gltf|obj|mtl|fbx|stl|ply|dae|collada|3ds|blend|usd|usda|usdc|usdz|vrm|x|md5mesh|md5anim|skp|ifc|step|stp|iges|igs|brep|png|jpe?g|webp|avif|gif|bmp|tiff?|svg|ico|jxl|hdr|exr|ktx2?|dds|basis|mp3|wav|ogg|oga|flac|aac|m4a|opus|mp4|webm|mov|mkv|avi|m4v|woff2?|ttf|otf|eot|css|js|mjs|cjs|pdf|docx?|xlsx?|pptx?|txt|md|json|xml|csv|ya?ml|zip|rar|7z|tar|gz|glsl|vert|frag|wgsl|hlsl)(?:[?#].*)?$/i;
+const ASSET_EXTENSION_RE = /\.(?:glb|gltf|obj|mtl|fbx|stl|ply|dae|collada|3ds|blend|usd|usda|usdc|usdz|vrm|x|md5mesh|md5anim|skp|ifc|step|stp|iges|igs|brep|binz?|png|jpe?g|webp|avif|gif|bmp|tiff?|svg|ico|jxl|hdr|exr|ktx2?|dds|basis|mp3|wav|ogg|oga|flac|aac|m4a|opus|mp4|webm|mov|mkv|avi|m4v|woff2?|ttf|otf|eot|css|js|mjs|cjs|pdf|docx?|xlsx?|pptx?|txt|md|json|xml|csv|ya?ml|zip|rar|7z|tar|gz|glsl|vert|frag|wgsl|hlsl)(?:[?#].*)?$/i;
 const SCRIPT_EXTENSION_RE = /\.(?:js|mjs|cjs)(?:[?#].*)?$/i;
 const MODEL_PATH_RE = /(?:^|\/)(?:models?|assets?|textures?|environments?|shaders?)\//i;
 
@@ -23,7 +23,11 @@ function makeAdder(baseUrl, options, records, pages) {
     if (options.sameDomain && new URL(url).origin !== origin) return null;
     const classified = classifyUrl(url);
     const isPageLink = extra.page === true;
-    if (!isPageLink && !extra.force && classified.category === 'other' && classified.format === 'unknown') return null;
+    // Unknown suffixes are not page links by themselves. Asset-bearing HTML,
+    // CSS, JS, and manifest fields can explicitly retain them so opaque files
+    // are reported instead of silently disappearing. Ordinary link/metadata
+    // extraction leaves keepUnknown false to avoid downloading page URLs.
+    if (!isPageLink && !extra.force && !extra.keepUnknown && classified.category === 'other' && classified.format === 'unknown') return null;
     const record = {
       url,
       category: isPageLink ? 'page' : classified.category,
@@ -34,6 +38,7 @@ function makeAdder(baseUrl, options, records, pages) {
       ...extra,
     };
     delete record.page;
+    delete record.keepUnknown;
     if (isPageLink) {
       if (!pages.has(url)) pages.set(url, { url, depth: record.depth, source });
     } else if (!records.has(url)) {
@@ -51,9 +56,9 @@ export function extractCssAssets(cssText, baseUrl, options = {}, records = new M
   const css = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
   const urlRe = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)'"\s]+))\s*\)/gi;
   let match;
-  while ((match = urlRe.exec(css))) add(match[1] || match[2] || match[3], `css:${baseUrl}`);
+  while ((match = urlRe.exec(css))) add(match[1] || match[2] || match[3], `css:${baseUrl}`, { keepUnknown: true });
   const importRe = /@import\s+(?:"([^"]+)"|'([^']+)')/gi;
-  while ((match = importRe.exec(css))) add(match[1] || match[2], `css:${baseUrl}`);
+  while ((match = importRe.exec(css))) add(match[1] || match[2], `css:${baseUrl}`, { keepUnknown: true });
   return [...records.values()];
 }
 
@@ -76,20 +81,21 @@ export function extractJsAssets(jsText, baseUrl, options = {}, records = new Map
     const looksAsset = ASSET_EXTENSION_RE.test(value) || (MODEL_PATH_RE.test(value) && /\.(?:glb|gltf|obj|fbx|stl|ply|png|jpe?g|webp|hdr|exr|ktx2?)(?:[?#].*)?$/i.test(value));
     const looksModule = SCRIPT_EXTENSION_RE.test(value) && /(?:import|from|require\s*\(|fetch\s*\()/.test(before);
     const looksFetch = /fetch\s*\($/.test(before) && (MODEL_PATH_RE.test(value) || ASSET_EXTENSION_RE.test(value));
-    if (looksAsset || looksModule || looksFetch) add(value, `js:${baseUrl}`);
+    if (looksAsset || looksModule || looksFetch) add(value, `js:${baseUrl}`, { keepUnknown: true });
   }
   // CSS url(...) strings occur in JS too, including shader/style loaders.
   extractCssAssets(text, baseUrl, options, records, pages);
   return [...records.values()];
 }
 
-function addAttrValues($, selector, attrs, add, source) {
+function addAttrValues($, selector, attrs, add, source, keepUnknown = true) {
   $(selector).each((_, element) => {
     for (const attr of attrs) {
       const value = $(element).attr(attr);
       if (!value) continue;
-      if (attr.toLowerCase().includes('srcset')) parseSrcset(value).forEach((item) => add(item, source));
-      else add(value, source);
+      const extra = { keepUnknown };
+      if (attr.toLowerCase().includes('srcset')) parseSrcset(value).forEach((item) => add(item, source, extra));
+      else add(value, source, extra);
     }
   });
 }
@@ -103,7 +109,7 @@ export function extractHtmlAssets(html, baseUrl, options = {}) {
 
   addAttrValues($, 'img, source, video, audio, track, embed, object, input, use, image, model-viewer, model, gltf, texture', ['src', 'data', 'poster', 'data-src', 'data-url', 'data-asset', 'data-model', 'data-glb', 'data-fbx', 'data-obj', 'data-stl', 'data-ply', 'data-hdr', 'data-environment', 'data-texture', 'srcset', 'data-srcset', 'imagesrcset'], add, source);
   addAttrValues($, 'script[src]', ['src'], add, source);
-  addAttrValues($, 'link[href]', ['href', 'imagesrcset'], add, source);
+  addAttrValues($, 'link[href]', ['href', 'imagesrcset'], add, source, false);
   addAttrValues($, 'a[href], area[href]', ['href'], (value, src) => {
     const url = normalizeUrl(value, baseUrl);
     if (!url) return;
@@ -119,59 +125,108 @@ export function extractHtmlAssets(html, baseUrl, options = {}) {
   $('style').each((_, element) => extractCssAssets($(element).html() || '', baseUrl, options, records, pages));
   $('[style]').each((_, element) => extractCssAssets($(element).attr('style') || '', baseUrl, options, records, pages));
   $('script:not([src])').each((_, element) => extractJsAssets($(element).html() || '', baseUrl, options, records, pages));
+  extractEmbeddedJsonAssets($, String(html || ''), baseUrl, options, records, pages);
   $('meta[content]').each((_, element) => {
     const key = ($(element).attr('property') || $(element).attr('name') || '').toLowerCase();
-    if (/image|url|icon|logo|poster|model|texture/.test(key)) add($(element).attr('content'), source);
+    const pageUrl = key === 'url' || key.endsWith(':url') || key.endsWith('_url');
+    if (/image|url|icon|logo|poster|model|texture/.test(key)) add($(element).attr('content'), source, { keepUnknown: !pageUrl });
   });
   return { assets: [...records.values()], pages: [...pages.values()], records, pageRecords: pages };
+}
+
+function isResourceReference(value, key = '') {
+  if (typeof value !== 'string' || !value || /^(?:data|blob|javascript|mailto):/i.test(value)) return false;
+  if (ASSET_EXTENSION_RE.test(value)) return true;
+  // A JSON field such as osgjsUrl or textureUri can identify an extensionless
+  // resource. Do not turn arbitrary names/descriptions into network requests.
+  if (!/url|uri|src|file|path|download|model|texture|image|archive|glb|gltf|osgjs/i.test(key)) return false;
+  if (/\s/.test(value)) return false;
+  return /^(?:https?:\/\/|\/|\.\/|\.\.\/)/i.test(value) || value.includes('/');
+}
+
+function extractManifestInto(text, baseUrl, format, options, records, pages, sourceLabel) {
+  const add = makeAdder(baseUrl, options, records, pages);
+  const source = sourceLabel || `manifest:${baseUrl}`;
+  let json = null;
+  if (format === 'gltf' || format === 'json') {
+    try { json = JSON.parse(text); } catch { /* handled as generic text below */ }
+  }
+  if (json && typeof json === 'object') {
+    if (!Array.isArray(json)) {
+      const buffers = Array.isArray(json.buffers) ? json.buffers : [];
+      const images = Array.isArray(json.images) ? json.images : [];
+      for (const buffer of buffers) {
+        if (!buffer || typeof buffer !== 'object') continue;
+        if (typeof buffer.uri === 'string' && !buffer.uri.startsWith('data:')) {
+          const url = normalizeUrl(buffer.uri, baseUrl);
+          if (url) {
+            const record = add(buffer.uri, source, { role: 'gltf-buffer', force: true, keepUnknown: true });
+            if (record) { record.category = 'data'; record.format = 'bin'; }
+          }
+        }
+      }
+      for (const image of images) {
+        if (!image || typeof image !== 'object') continue;
+        if (typeof image.uri === 'string' && !image.uri.startsWith('data:')) {
+          const record = add(image.uri, source, { role: 'gltf-image', keepUnknown: true });
+          if (record) { record.category = 'texture'; }
+        }
+      }
+    }
+    const visit = (value, key = '') => {
+      if (typeof value === 'string') {
+        if (isResourceReference(value, key)) add(value, source, { keepUnknown: true });
+      } else if (Array.isArray(value)) {
+        value.forEach((item) => visit(item, key));
+      } else if (value && typeof value === 'object') {
+        for (const [childKey, child] of Object.entries(value)) visit(child, childKey);
+      }
+    };
+    // Only inspect non-buffer/image fields to avoid duplicate work.
+    if (Array.isArray(json)) visit(json);
+    else {
+      const copy = { ...json };
+      delete copy.buffers;
+      delete copy.images;
+      visit(copy);
+    }
+  } else {
+    extractJsAssets(text, baseUrl, options, records, pages);
+    const urlRe = /(?:href|src|url|init_from)\s*[=:]\s*["']([^"']+)["']/gi;
+    let match;
+    while ((match = urlRe.exec(text))) {
+      if (isResourceReference(match[1], 'url')) add(match[1], source, { keepUnknown: true });
+    }
+  }
 }
 
 export function extractManifestAssets(text, baseUrl, format = 'json', options = {}) {
   const records = new Map();
   const pages = new Map();
-  const add = makeAdder(baseUrl, options, records, pages);
-  let json = null;
-  if (format === 'gltf' || format === 'json') {
-    try { json = JSON.parse(text); } catch { /* handled as generic text below */ }
-  }
-  if (json && typeof json === 'object' && !Array.isArray(json)) {
-    const buffers = Array.isArray(json.buffers) ? json.buffers : [];
-    const images = Array.isArray(json.images) ? json.images : [];
-    for (const buffer of buffers) {
-      if (!buffer || typeof buffer !== 'object') continue;
-      if (typeof buffer.uri === 'string' && !buffer.uri.startsWith('data:')) {
-        const url = normalizeUrl(buffer.uri, baseUrl);
-        if (url) {
-          const record = add(buffer.uri, `manifest:${baseUrl}`, { role: 'gltf-buffer', force: true });
-          if (record) { record.category = 'data'; record.format = 'bin'; }
-        }
-      }
-    }
-    for (const image of images) {
-      if (!image || typeof image !== 'object') continue;
-      if (typeof image.uri === 'string' && !image.uri.startsWith('data:')) {
-        const record = add(image.uri, `manifest:${baseUrl}`, { role: 'gltf-image' });
-        if (record) { record.category = 'texture'; }
-      }
-    }
-    const visit = (value) => {
-      if (typeof value === 'string') {
-        if (ASSET_EXTENSION_RE.test(value) && !value.startsWith('data:')) add(value, `manifest:${baseUrl}`);
-      } else if (Array.isArray(value)) value.forEach(visit);
-      else if (value && typeof value === 'object') Object.values(value).forEach(visit);
-    };
-    // Only inspect non-buffer/image fields to avoid duplicate work.
-    const copy = { ...json };
-    delete copy.buffers;
-    delete copy.images;
-    visit(copy);
-  } else {
-    extractJsAssets(text, baseUrl, options, records, pages);
-    const urlRe = /(?:href|src|url|init_from)\s*[=:]\s*["']([^"']+)["']/gi;
-    let match;
-    while ((match = urlRe.exec(text))) if (ASSET_EXTENSION_RE.test(match[1])) add(match[1], `manifest:${baseUrl}`);
-  }
+  extractManifestInto(text, baseUrl, format, options, records, pages, `manifest:${baseUrl}`);
   return [...records.values()];
+}
+
+function extractEmbeddedJsonAssets($, html, baseUrl, options, records, pages) {
+  const candidates = [];
+  const commentRe = /<!--([\s\S]*?)-->/g;
+  let match;
+  while ((match = commentRe.exec(html))) candidates.push(match[1]);
+  $('script[type]').each((_, element) => {
+    if (/json/i.test($(element).attr('type') || '')) candidates.push($(element).html() || '');
+  });
+  $('[id]').each((_, element) => {
+    if (/dom-data/i.test($(element).attr('id') || '')) candidates.push($(element).html() || '', $(element).text() || '');
+  });
+  $('.dom-data-container').each((_, element) => candidates.push($(element).html() || '', $(element).text() || ''));
+  const seen = new Set();
+  for (const candidate of candidates) {
+    const text = String(candidate || '').trim();
+    if (!text || seen.has(text) || !/^(?:\{|\[)/.test(text)) continue;
+    seen.add(text);
+    try { JSON.parse(text); } catch { continue; }
+    extractManifestInto(text, baseUrl, 'json', options, records, pages, `html:${baseUrl}`);
+  }
 }
 
 export function extractSitemapUrls(xml) {

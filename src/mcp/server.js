@@ -34,7 +34,7 @@ const optionProperties = {
   respectRobots: { type: 'boolean' },
   cdpUrl: { type: 'string', description: 'Optional Chrome DevTools Protocol websocket URL' },
   waitMs: { type: 'integer', minimum: 0, maximum: 60000 },
-  include: { type: 'array', items: { type: 'string' }, description: 'URL regular expressions to include' },
+  include: { type: 'array', items: { type: 'string' }, description: 'URL regular expressions to include for discovered assets; the seed page remains eligible' },
   exclude: { type: 'array', items: { type: 'string' }, description: 'URL regular expressions to exclude' },
   converter: { type: 'string', enum: ['auto', 'assimp', 'none'] },
 };

@@ -104,5 +104,5 @@ export const SUPPORTED_FORMATS = Object.freeze({
   nativeGlb: ['glb'],
   nativeConversion: ['gltf', 'obj', 'stl', 'ply'],
   externalConversion: ['fbx', 'dae', '3ds', 'blend', 'usd', 'usda', 'usdc', 'usdz', 'x', 'md5mesh', 'md5anim', 'skp', 'ifc', 'step', 'iges', 'brep'],
-  detectionOnly: ['mtl'],
+  detectionOnly: ['mtl', 'binz'],
 });
