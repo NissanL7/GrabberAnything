@@ -2,7 +2,7 @@
  * Normalized option contract shared by the CLI, library, and MCP server.
  * All limits are explicit so agents can reason about coverage.
  */
-export const VERSION = '0.5.2';
+export const VERSION = '0.5.3';
 
 export const DEFAULTS = Object.freeze({
   outDir: './grabbed',

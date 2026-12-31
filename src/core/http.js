@@ -166,7 +166,7 @@ export class HttpClient {
   constructor(options) {
     this.options = options;
     this.headers = {
-      'User-Agent': options.userAgent || 'GrabberAnything/0.5.2',
+      'User-Agent': options.userAgent || 'GrabberAnything/0.5.3',
       ...options.headers,
     };
     this.robotsCache = new Map();
