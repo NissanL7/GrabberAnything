@@ -257,16 +257,40 @@ export class Grabber {
    */
   async ingestCapturedUrls(entries, source, target) {
     const records = [];
+    let challengeSkipped = 0;
+    let challengePlatformSeen = false;
+    let pagesEnqueued = 0;
     for (const entry of entries) {
       const url = typeof entry === 'string' ? entry : entry?.url;
       if (!url || url === target) continue;
+      let pathname;
+      try { pathname = new URL(url).pathname; } catch { continue; }
+      // Cloudflare bot-protection infrastructure (/cdn-cgi/...) is never
+      // site content. When a headless/datacenter browser is challenged,
+      // captures fill with challenge-platform scripts/styles/icons while
+      // the actual app never loads (live-verified on temp-mail.org).
+      // Skip those URLs as assets and report honestly below — the tool
+      // does not solve bot challenges; the supported path is the user's
+      // own browser session (HAR export or CDP attach to their profile).
+      if (pathname.includes('/cdn-cgi/')) {
+        challengeSkipped++;
+        if (pathname.includes('challenge-platform')) challengePlatformSeen = true;
+        continue;
+      }
       const classified = classifyUrl(url);
       if (classified.category !== 'other' || classified.format !== 'unknown') {
         records.push({ url, source, sourceUrl: target, depth: 0 });
-      } else if (INBOX_API_RE.test(new URL(url).pathname) || (entry && typeof entry === 'object' && String(entry.mimeType || '').includes('json'))) {
+      } else if (INBOX_API_RE.test(pathname) || (entry && typeof entry === 'object' && String(entry.mimeType || '').includes('json'))) {
         records.push({ url, source, sourceUrl: target, depth: 0, category: 'data', format: 'json', keepUnknown: true });
       } else if (this.options.crawlPages) {
         await this.enqueuePage(url, 1, source);
+        pagesEnqueued++;
+      }
+    }
+    if (challengeSkipped > 0) {
+      this.addLimitation('bot_challenge_assets_skipped', `${challengeSkipped} captured URL(s) under /cdn-cgi/ (Cloudflare infrastructure) were skipped as bot-protection assets, not site content`, { count: challengeSkipped, source });
+      if (challengePlatformSeen && records.length === 0 && pagesEnqueued === 0) {
+        this.addLimitation('bot_challenge', 'Captured traffic contains Cloudflare challenge-platform assets and no reachable application assets: the site served a bot-protection page instead of the app. Use your own browser session (HAR export from your normal browser, or CDP attached to your profile); GrabberAnything does not solve bot challenges.', { count: challengeSkipped, source });
       }
     }
     await this.ingest(records, target, 0);
