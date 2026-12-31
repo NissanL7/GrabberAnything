@@ -1,0 +1,239 @@
+import path from 'node:path';
+
+/** Extension -> asset category and normalized format id. */
+export const EXTENSIONS = Object.freeze({
+  glb: ['model', 'glb'],
+  gltf: ['model', 'gltf'],
+  obj: ['model', 'obj'],
+  mtl: ['data', 'mtl'],
+  fbx: ['model', 'fbx'],
+  stl: ['model', 'stl'],
+  ply: ['model', 'ply'],
+  dae: ['model', 'dae'],
+  collada: ['model', 'dae'],
+  '3ds': ['model', '3ds'],
+  blend: ['model', 'blend'],
+  usd: ['model', 'usd'],
+  usda: ['model', 'usda'],
+  usdc: ['model', 'usdc'],
+  usdz: ['model', 'usdz'],
+  vrm: ['model', 'vrm'],
+  x: ['model', 'x'],
+  md5mesh: ['model', 'md5mesh'],
+  md5anim: ['model', 'md5anim'],
+  skp: ['model', 'skp'],
+  ifc: ['model', 'ifc'],
+  step: ['model', 'step'],
+  stp: ['model', 'step'],
+  iges: ['model', 'iges'],
+  igs: ['model', 'iges'],
+  brep: ['model', 'brep'],
+  png: ['texture', 'png'],
+  jpg: ['texture', 'jpg'],
+  jpeg: ['texture', 'jpg'],
+  webp: ['texture', 'webp'],
+  avif: ['texture', 'avif'],
+  gif: ['image', 'gif'],
+  bmp: ['image', 'bmp'],
+  tiff: ['image', 'tiff'],
+  tif: ['image', 'tiff'],
+  svg: ['image', 'svg'],
+  ico: ['image', 'ico'],
+  jxl: ['image', 'jxl'],
+  hdr: ['environment', 'hdr'],
+  exr: ['environment', 'exr'],
+  ktx: ['texture', 'ktx'],
+  ktx2: ['texture', 'ktx2'],
+  dds: ['texture', 'dds'],
+  basis: ['texture', 'basis'],
+  mp3: ['audio', 'mp3'],
+  wav: ['audio', 'wav'],
+  ogg: ['audio', 'ogg'],
+  oga: ['audio', 'ogg'],
+  flac: ['audio', 'flac'],
+  aac: ['audio', 'aac'],
+  m4a: ['audio', 'm4a'],
+  opus: ['audio', 'opus'],
+  mp4: ['video', 'mp4'],
+  webm: ['video', 'webm'],
+  mov: ['video', 'mov'],
+  mkv: ['video', 'mkv'],
+  avi: ['video', 'avi'],
+  m4v: ['video', 'mp4'],
+  woff: ['font', 'woff'],
+  woff2: ['font', 'woff2'],
+  ttf: ['font', 'ttf'],
+  otf: ['font', 'otf'],
+  eot: ['font', 'eot'],
+  css: ['style', 'css'],
+  js: ['script', 'js'],
+  mjs: ['script', 'js'],
+  cjs: ['script', 'js'],
+  pdf: ['document', 'pdf'],
+  doc: ['document', 'doc'],
+  docx: ['document', 'docx'],
+  xls: ['document', 'xls'],
+  xlsx: ['document', 'xlsx'],
+  ppt: ['document', 'ppt'],
+  pptx: ['document', 'pptx'],
+  txt: ['document', 'txt'],
+  md: ['document', 'md'],
+  json: ['data', 'json'],
+  xml: ['data', 'xml'],
+  csv: ['data', 'csv'],
+  yaml: ['data', 'yaml'],
+  yml: ['data', 'yaml'],
+  zip: ['archive', 'zip'],
+  rar: ['archive', 'rar'],
+  '7z': ['archive', '7z'],
+  tar: ['archive', 'tar'],
+  gz: ['archive', 'gz'],
+  glsl: ['shader', 'glsl'],
+  vert: ['shader', 'glsl'],
+  frag: ['shader', 'glsl'],
+  wgsl: ['shader', 'wgsl'],
+  hlsl: ['shader', 'hlsl'],
+});
+
+export const MODEL_FORMATS = new Set([
+  'glb', 'gltf', 'obj', 'fbx', 'stl', 'ply', 'dae', '3ds', 'blend',
+  'usd', 'usda', 'usdc', 'usdz', 'vrm', 'x', 'md5mesh', 'md5anim', 'skp',
+  'ifc', 'step', 'iges', 'brep',
+]);
+
+export const TEXT_FORMATS = new Set([
+  'gltf', 'obj', 'mtl', 'dae', 'usda', 'ifc', 'step', 'iges', 'md5mesh',
+  'md5anim', 'css', 'js', 'json', 'xml', 'csv', 'yaml', 'svg', 'txt', 'md',
+  'glsl', 'wgsl', 'hlsl', 'stl', 'ply', 'x',
+]);
+
+export function extensionOf(url) {
+  try {
+    const pathname = new URL(url).pathname;
+    const ext = path.posix.extname(pathname).slice(1).toLowerCase();
+    return ext || '';
+  } catch {
+    return path.extname(String(url)).slice(1).toLowerCase();
+  }
+}
+
+export function classifyUrl(url) {
+  const ext = extensionOf(url);
+  const entry = EXTENSIONS[ext];
+  if (entry) return { category: entry[0], format: entry[1], extension: ext, confidence: 'extension' };
+  return { category: 'other', format: 'unknown', extension: ext, confidence: 'unknown' };
+}
+
+function startsWithAscii(buffer, text) {
+  return buffer.subarray(0, Buffer.byteLength(text)).toString('latin1') === text;
+}
+
+function looksLikeText(buffer) {
+  const sample = buffer.subarray(0, Math.min(buffer.length, 4096));
+  if (!sample.length) return false;
+  let controls = 0;
+  for (const byte of sample) {
+    if (byte === 0) return false;
+    if (byte < 7 || (byte > 13 && byte < 32)) controls++;
+  }
+  return controls / sample.length < 0.02;
+}
+
+/** Content sniffing for extensionless URLs and mislabeled downloads. */
+export function sniff(buffer, url = '', contentType = '') {
+  const ext = extensionOf(url);
+  const classified = classifyUrl(url);
+  const mime = String(contentType || '').toLowerCase();
+  let format = classified.format;
+  let category = classified.category;
+  let confidence = classified.confidence;
+
+  if (buffer.length >= 12 && buffer.readUInt32LE(0) === 0x46546c67) {
+    format = 'glb'; category = 'model'; confidence = 'magic';
+  } else if (startsWithAscii(buffer, 'Kaydara FBX Binary')) {
+    format = 'fbx'; category = 'model'; confidence = 'magic';
+  } else if (startsWithAscii(buffer, 'PLY')) {
+    format = 'ply'; category = 'model'; confidence = 'magic';
+  } else if (startsWithAscii(buffer, 'solid') && /facet\s+normal|vertex/i.test(buffer.subarray(0, 4096).toString('utf8'))) {
+    format = 'stl'; category = 'model'; confidence = 'magic';
+  } else if (buffer.length >= 8 && buffer.readUInt32BE(0) === 0x89504e47) {
+    format = 'png'; category = 'texture'; confidence = 'magic';
+  } else if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    format = 'jpg'; category = 'texture'; confidence = 'magic';
+  } else if (startsWithAscii(buffer, 'RIFF') && buffer.subarray(8, 12).toString('latin1') === 'WEBP') {
+    format = 'webp'; category = 'texture'; confidence = 'magic';
+  } else if (startsWithAscii(buffer, 'RIFF') && buffer.subarray(8, 12).toString('latin1') === 'WAVE') {
+    format = 'wav'; category = 'audio'; confidence = 'magic';
+  } else if (startsWithAscii(buffer, 'RIFF') && buffer.subarray(8, 12).toString('latin1') === 'AVI ') {
+    format = 'avi'; category = 'video'; confidence = 'magic';
+  } else if (startsWithAscii(buffer, 'OggS')) {
+    format = mime.includes('audio') ? 'ogg' : 'ogg'; category = mime.includes('video') ? 'video' : 'audio'; confidence = 'magic';
+  } else if (buffer.length >= 4 && buffer.readUInt32BE(0) === 0x1a45dfa3) {
+    format = 'webm'; category = 'video'; confidence = 'magic';
+  } else if (startsWithAscii(buffer, '%PDF-')) {
+    format = 'pdf'; category = 'document'; confidence = 'magic';
+  } else if (buffer.length >= 4 && buffer.readUInt32LE(0) === 0x04034b50 && classified.format === 'usdz') {
+    format = 'usdz'; category = 'model'; confidence = 'extension';
+  } else if (buffer.length >= 4 && buffer.readUInt32LE(0) === 0x04034b50) {
+    format = 'zip'; category = 'archive'; confidence = 'magic';
+  } else if (startsWithAscii(buffer, 'wOFF')) {
+    format = 'woff'; category = 'font'; confidence = 'magic';
+  } else if (startsWithAscii(buffer, 'wOF2')) {
+    format = 'woff2'; category = 'font'; confidence = 'magic';
+  } else if (buffer.length >= 4 && buffer.readUInt32BE(0) === 0x00010000) {
+    format = 'ttf'; category = 'font'; confidence = 'magic';
+  } else if (looksLikeText(buffer)) {
+    const text = buffer.subarray(0, Math.min(buffer.length, 16384)).toString('utf8');
+    const trimmed = text.trimStart();
+    if (trimmed.startsWith('{') && /["']asset["']\s*:|["']buffers["']\s*:|["']meshes["']\s*:/.test(text)) {
+      format = 'gltf'; category = 'model'; confidence = 'content';
+    } else if (/^\s*(?:#\s*)?(?:v|vn|vt|f|o|g|usemtl|mtllib)\s+/m.test(text)) {
+      format = 'obj'; category = 'model'; confidence = 'content';
+    } else if (/^\s*solid\s+/i.test(text) && /facet\s+normal|vertex/i.test(text)) {
+      format = 'stl'; category = 'model'; confidence = 'content';
+    } else if (/^\s*ply\s*$/m.test(text)) {
+      format = 'ply'; category = 'model'; confidence = 'content';
+    } else if (/<COLLADA[\s>]/i.test(text)) {
+      format = 'dae'; category = 'model'; confidence = 'content';
+    } else if (/^\s*<\?xml/i.test(text) && /<svg[\s>]/i.test(text)) {
+      format = 'svg'; category = 'image'; confidence = 'content';
+    } else if (/^\s*<\?xml/i.test(text)) {
+      format = 'xml'; category = 'data'; confidence = 'content';
+    }
+    if (format === 'unknown' || confidence === 'extension') {
+      if (/\b(?:glsl|wgsl|hlsl)\b/.test(text.slice(0, 1000))) {
+        format = 'glsl'; category = 'shader'; confidence = 'content';
+      } else if (/^\s*(?:@import|from\s+["']|import\s|export\s|const\s|let\s|function\s)/.test(text)) {
+        format = 'js'; category = 'script'; confidence = 'content';
+      } else if (/^\s*[.#a-zA-Z][^{]*\{[^}]*\}/.test(text)) {
+        format = 'css'; category = 'style'; confidence = 'content';
+      }
+    }
+  }
+
+  if ((format === 'unknown' || confidence === 'unknown') && mime) {
+    if (mime.includes('model/gltf-binary')) { format = 'glb'; category = 'model'; confidence = 'mime'; }
+    else if (mime.includes('model/gltf+json')) { format = 'gltf'; category = 'model'; confidence = 'mime'; }
+    else if (mime.includes('image/')) { format = ext || 'image'; category = 'texture'; confidence = 'mime'; }
+    else if (mime.includes('audio/')) { format = ext || 'audio'; category = 'audio'; confidence = 'mime'; }
+    else if (mime.includes('video/')) { format = ext || 'video'; category = 'video'; confidence = 'mime'; }
+    else if (mime.includes('font/')) { format = ext || 'font'; category = 'font'; confidence = 'mime'; }
+    else if (mime.includes('javascript')) { format = 'js'; category = 'script'; confidence = 'mime'; }
+    else if (mime.includes('text/css')) { format = 'css'; category = 'style'; confidence = 'mime'; }
+    else if (mime.includes('json')) { format = 'json'; category = 'data'; confidence = 'mime'; }
+  }
+
+  // A known extension is useful, but binary magic wins over a wrong suffix.
+  if (confidence === 'magic' || confidence === 'content') {
+    return { category, format, extension: format === 'jpg' ? 'jpg' : format, confidence };
+  }
+  return { ...classified, category, format, confidence };
+}
+
+export function isModelFormat(format) {
+  return MODEL_FORMATS.has(format);
+}
+
+export function isTextFormat(format) {
+  return TEXT_FORMATS.has(format) || ['html', 'htm'].includes(format);
+}

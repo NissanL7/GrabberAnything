@@ -1,0 +1,196 @@
+import { makeGlb } from './glb.js';
+
+const ATTRIBUTE_TYPES = {
+  POSITION: { type: 'VEC3', components: 3 },
+  NORMAL: { type: 'VEC3', components: 3 },
+  TEXCOORD_0: { type: 'VEC2', components: 2 },
+  TEXCOORD_1: { type: 'VEC2', components: 2 },
+  COLOR_0: { type: 'VEC4', components: 4 },
+  TANGENT: { type: 'VEC4', components: 4 },
+};
+
+function asFloatArray(value, components) {
+  if (value instanceof Float32Array) return value;
+  if (Array.isArray(value) || ArrayBuffer.isView(value)) return Float32Array.from(value);
+  throw new TypeError(`Expected a numeric ${components}-component attribute`);
+}
+
+function bounds(values, components) {
+  const min = Array(components).fill(Infinity);
+  const max = Array(components).fill(-Infinity);
+  for (let i = 0; i < values.length; i += components) {
+    for (let c = 0; c < components; c++) {
+      const n = values[i + c];
+      if (n < min[c]) min[c] = n;
+      if (n > max[c]) max[c] = n;
+    }
+  }
+  return { min, max };
+}
+
+/**
+ * Build a valid glTF 2.0 binary from simple triangle primitives.
+ * Each primitive has attributes (typed arrays or number arrays), optional
+ * indices, and an optional material index. Images are embedded as bufferViews.
+ */
+export function buildMeshGlb({ name = 'GrabberAnything mesh', primitives, materials = [], images = [] }) {
+  if (!Array.isArray(primitives) || primitives.length === 0) throw new Error('No triangle primitives to convert');
+  const chunks = [];
+  const bufferViews = [];
+  const accessors = [];
+  const jsonPrimitives = [];
+  let offset = 0;
+
+  function align() {
+    const padding = (4 - (offset % 4)) % 4;
+    if (padding) {
+      chunks.push(Buffer.alloc(padding));
+      offset += padding;
+    }
+  }
+
+  function addView(data, target) {
+    align();
+    const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    const view = { buffer: 0, byteOffset: offset, byteLength: buffer.length };
+    if (target) view.target = target;
+    bufferViews.push(view);
+    chunks.push(buffer);
+    offset += buffer.length;
+    return bufferViews.length - 1;
+  }
+
+  for (const primitive of primitives) {
+    const attributes = {};
+    for (const [semantic, raw] of Object.entries(primitive.attributes || {})) {
+      const spec = ATTRIBUTE_TYPES[semantic];
+      if (!spec) continue;
+      const values = asFloatArray(raw, spec.components);
+      if (values.length % spec.components !== 0) throw new Error(`${semantic} attribute length is not aligned`);
+      const view = addView(values, 34962);
+      const accessor = {
+        bufferView: view,
+        componentType: 5126,
+        count: values.length / spec.components,
+        type: spec.type,
+      };
+      if (semantic === 'POSITION') Object.assign(accessor, bounds(values, spec.components));
+      attributes[semantic] = accessors.push(accessor) - 1;
+    }
+    if (attributes.POSITION == null) throw new Error('Every primitive needs POSITION data');
+    const positionCount = accessors[attributes.POSITION].count;
+    let indices;
+    if (primitive.indices && primitive.indices.length) {
+      let max = 0;
+      for (const index of primitive.indices) if (index > max) max = index;
+      const IndexArray = max <= 65535 ? Uint16Array : Uint32Array;
+      indices = IndexArray.from(primitive.indices);
+    } else {
+      const IndexArray = positionCount <= 65536 ? Uint16Array : Uint32Array;
+      indices = IndexArray.from({ length: positionCount }, (_, i) => i);
+    }
+    const indexView = addView(indices, 34963);
+    const indexAccessor = {
+      bufferView: indexView,
+      componentType: indices instanceof Uint16Array ? 5123 : 5125,
+      count: indices.length,
+      type: 'SCALAR',
+    };
+    const indexAccessorIndex = accessors.push(indexAccessor) - 1;
+    const output = { attributes, indices: indexAccessorIndex, mode: 4 };
+    if (Number.isInteger(primitive.material) && primitive.material >= 0) output.material = primitive.material;
+    jsonPrimitives.push(output);
+  }
+
+  const jsonImages = [];
+  const jsonTextures = [];
+  for (let i = 0; i < images.length; i++) {
+    const image = images[i];
+    const view = addView(image.buffer, undefined);
+    jsonImages.push({
+      bufferView: view,
+      mimeType: image.mimeType || 'image/png',
+      ...(image.name ? { name: image.name } : {}),
+    });
+    jsonTextures.push({ source: i, sampler: 0 });
+  }
+
+  const jsonMaterials = materials.map((material) => {
+    const copy = { ...material };
+    const textureImage = copy.baseColorTextureImage;
+    delete copy.baseColorTextureImage;
+    if (Number.isInteger(textureImage) && jsonTextures[textureImage]) {
+      copy.pbrMetallicRoughness = {
+        ...(copy.pbrMetallicRoughness || {}),
+        baseColorTexture: { index: textureImage },
+      };
+    }
+    return copy;
+  });
+
+  const json = {
+    asset: { version: '2.0', generator: 'GrabberAnything' },
+    scene: 0,
+    scenes: [{ name: 'GrabberAnything scene', nodes: [0] }],
+    nodes: [{ name, mesh: 0 }],
+    meshes: [{ name, primitives: jsonPrimitives }],
+    buffers: [{ byteLength: offset }],
+    bufferViews,
+    accessors,
+    ...(jsonMaterials.length ? { materials: jsonMaterials } : {}),
+    ...(jsonImages.length ? {
+      images: jsonImages,
+      textures: jsonTextures,
+      samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }],
+    } : {}),
+  };
+  const bin = Buffer.concat(chunks, offset);
+  return { glb: makeGlb(json, bin), json, bytes: bin.length };
+}
+
+export function triangleNormal(a, b, c) {
+  const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const n = [
+    ab[1] * ac[2] - ab[2] * ac[1],
+    ab[2] * ac[0] - ab[0] * ac[2],
+    ab[0] * ac[1] - ab[1] * ac[0],
+  ];
+  const length = Math.hypot(...n);
+  return length > 1e-12 ? n.map((v) => v / length) : [0, 0, 1];
+}
+
+/** Convert an array of triangle corners into one indexed primitive. */
+export function trianglePrimitive(corners, material = 0) {
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const indices = [];
+  const lookup = new Map();
+  for (let base = 0; base < corners.length; base += 3) {
+    const group = corners.slice(base, base + 3);
+    const computedNormal = group.length === 3
+      ? triangleNormal(group[0].p, group[1].p, group[2].p)
+      : [0, 0, 1];
+    for (const corner of group) {
+      const p = corner.p;
+      const n = corner.n || computedNormal;
+      const uv = corner.uv || [0, 0];
+      const key = `${p.join(',')}|${n.map((v) => v.toFixed(6)).join(',')}|${uv.join(',')}`;
+      let index = lookup.get(key);
+      if (index == null) {
+        index = positions.length / 3;
+        lookup.set(key, index);
+        positions.push(...p);
+        normals.push(...n);
+        uvs.push(...uv);
+      }
+      indices.push(index);
+    }
+  }
+  return {
+    material,
+    attributes: { POSITION: positions, NORMAL: normals, TEXCOORD_0: uvs },
+    indices,
+  };
+}

@@ -1,0 +1,52 @@
+{
+  "name": "grabberanything",
+  "version": "0.1.0",
+  "description": "AI-usable MCP server and CLI that discovers and grabs 3D models (normalized to GLB) and other web assets from any website.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "grabberanything": "./src/cli.js",
+    "ga": "./src/cli.js"
+  },
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE",
+    "DISCLAIMER.md",
+    "SKILL.md",
+    "mcp.json"
+  ],
+  "scripts": {
+    "start": "node src/cli.js",
+    "mcp": "node src/cli.js mcp",
+    "test": "node --test test/*.test.js",
+    "test:watch": "node --test --watch test/*.test.js"
+  },
+  "keywords": [
+    "mcp",
+    "ai-agent",
+    "3d",
+    "glb",
+    "gltf",
+    "model-grabber",
+    "asset-grabber",
+    "web-scraper",
+    "obj",
+    "stl",
+    "ply",
+    "threejs"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NissanL7/GrabberAnything.git"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0"
+  }
+}
