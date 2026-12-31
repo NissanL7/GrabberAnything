@@ -259,7 +259,12 @@ decryption was not active while recording — enable HTTPS capture in the app
 (install/trust its CA certificate), reopen the site, and export again; a
 usable HAR shows method+path rows in the recorder's own list while
 capturing. GrabberAnything reports this case explicitly as
-`har_connect_only` instead of an empty result.
+`har_connect_only` instead of an empty result. On Android the certificate
+step is: Settings → search "certificate" → *Install a certificate* /
+*CA certificate* (direct path on many phones: Security → Encryption &
+credentials), select the recorder app's CA file (usually in Downloads),
+name it, and confirm it appears under *User credentials*; then restart the
+capture in Chrome (Chrome trusts user CAs; some apps do not).
 Treat HAR files as private: they can contain session cookies/headers —
 ingest, then delete if you wish. (A certificate you installed for capture
 can be removed from system settings afterwards.)
