@@ -33,6 +33,16 @@ inspect a 3D file, or convert a model to GLB.
 6. If a model needs FBX/DAE/USD/BLEND conversion, call `doctor` and explain the
    external converter requirement. Never claim that an unconverted source is a
    GLB.
+7. To verify a saved grab, call `audit_grab` with the output directory (or its
+   `manifest.json`). Every result/manifest carries an `evidenceId`; cite it
+   instead of copying records. Hash mismatches and missing files are integrity
+   contradictions — report them, don't smooth them over. Assets listed under
+   `notSelected` were discovered but deliberately not downloaded.
+8. To inventory a JS bundle before grabbing, call `analyze_javascript`. It is
+   static-only and never executes code; endpoints built from variables or
+   runtime config remain unknowns. Recorded HAR captures (`--har` /
+   `options.harPath`) can be ingested like CDP traffic when a live browser
+   session is unavailable.
 
 ## Email and disposable-inbox sites
 

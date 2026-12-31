@@ -1,9 +1,9 @@
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { normalizeOptions } from './options.js';
+import { normalizeOptions, VERSION } from './options.js';
 import { HttpClient, mapConcurrent } from './http.js';
-import { evidence, limitation } from './evidence.js';
+import { evidence, evidenceIdFor, limitation } from './evidence.js';
 import { relativeAssetPath, resolveInside } from './paths.js';
 import { isHttpUrl, normalizeUrl } from '../utils/url.js';
 import { classifyUrl, extensionOf, isModelFormat, sniff } from '../formats/detect.js';
@@ -18,6 +18,7 @@ import {
   INBOX_API_RE,
 } from '../discovery/extract.js';
 import { captureWithCdp } from '../discovery/cdp.js';
+import { extractHarEntries } from '../discovery/har.js';
 
 const TEXT_PARSE_FORMATS = new Set(['css', 'js', 'gltf', 'json', 'mtl', 'xml', 'svg', 'dae', 'html', 'htm', 'eml', 'mbox', 'emlx']);
 
@@ -248,6 +249,29 @@ export class Grabber {
     }
   }
 
+  /**
+   * Ingest URLs from a captured-evidence source (live CDP session or an
+   * offline HAR recording). Known asset types become records directly;
+   * extensionless inbox/JSON endpoints are recorded as JSON data so their
+   * responses are parsed; anything else is only queued when crawling pages.
+   */
+  async ingestCapturedUrls(entries, source, target) {
+    const records = [];
+    for (const entry of entries) {
+      const url = typeof entry === 'string' ? entry : entry?.url;
+      if (!url || url === target) continue;
+      const classified = classifyUrl(url);
+      if (classified.category !== 'other' || classified.format !== 'unknown') {
+        records.push({ url, source, sourceUrl: target, depth: 0 });
+      } else if (INBOX_API_RE.test(new URL(url).pathname) || (entry && typeof entry === 'object' && String(entry.mimeType || '').includes('json'))) {
+        records.push({ url, source, sourceUrl: target, depth: 0, category: 'data', format: 'json', keepUnknown: true });
+      } else if (this.options.crawlPages) {
+        await this.enqueuePage(url, 1, source);
+      }
+    }
+    await this.ingest(records, target, 0);
+  }
+
   async discover(targetUrl, extra = {}) {
     const target = normalizeUrl(targetUrl);
     if (!target) throw new Error(`Invalid HTTP(S) target URL: ${targetUrl}`);
@@ -272,21 +296,27 @@ export class Grabber {
         this.options.headers = { ...this.options.headers, Cookie: captured.cookies };
         this.client.headers = { ...this.client.headers, Cookie: captured.cookies };
       }
-      const records = [];
-      for (const url of captured.urls) {
-        if (url === target) continue;
-        const classified = classifyUrl(url);
-        if (classified.category !== 'other' || classified.format !== 'unknown') {
-          records.push({ url, source: 'cdp', sourceUrl: target, depth: 0 });
-        } else if (INBOX_API_RE.test(new URL(url).pathname)) {
-          // JS-polled inbox endpoints are extensionless; record them as JSON
-          // data so the response is parsed for message/download URLs.
-          records.push({ url, source: 'cdp', sourceUrl: target, depth: 0, category: 'data', format: 'json', keepUnknown: true });
-        } else if (this.options.crawlPages) {
-          await this.enqueuePage(url, 1, 'cdp');
+      await this.ingestCapturedUrls(captured.urls, 'cdp', target);
+    }
+
+    if (this.options.harPath) {
+      // Offline recorded evidence (HAR exported from the user's own browser)
+      // is ingested exactly like a live CDP capture.
+      try {
+        const harFile = path.resolve(this.options.harPath);
+        const harStat = await stat(harFile);
+        if (harStat.size > 32 * 1024 * 1024) {
+          const error = new Error(`HAR capture exceeds the 32 MiB import cap (${harStat.size} bytes)`);
+          error.code = 'har_too_large';
+          throw error;
         }
+        const { entries, truncated } = extractHarEntries(await readFile(harFile, 'utf8'));
+        if (truncated) this.addLimitation('har_truncated', 'HAR capture exceeded the entry cap; only the first entries were ingested');
+        await this.ingestCapturedUrls(entries, 'har', target);
+      } catch (error) {
+        const info = errorInfo(error, 'har_import_failed');
+        this.addLimitation(info.code, `Could not import HAR capture ${this.options.harPath}: ${info.message}`, { cause: info.code });
       }
-      await this.ingest(records, target, 0);
     }
 
     if (this.options.sitemap) await this.ingestSitemap(`${this.rootOrigin}/sitemap.xml`);
@@ -530,6 +560,8 @@ export class Grabber {
     const status = this.operationStatus();
     const manifest = {
       schema: 'grabberanything/manifest/v1',
+      evidenceId: evidenceIdFor('grab_assets', this.targetUrl, { assets: this.results, discovered: [...this.assets.values()] }),
+      provenance: { tool: 'grabberanything', version: VERSION, node: process.version },
       generatedAt: new Date().toISOString(),
       ok: status.ok,
       ...(status.error ? { error: status.error } : {}),

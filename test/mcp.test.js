@@ -15,7 +15,7 @@ test('MCP initialize and tools/list use JSON-RPC contracts', async () => {
   ]);
   assert.equal(lines[0].result.serverInfo.name, 'grabberanything');
   assert.ok(lines[1].result.tools.some((tool) => tool.name === 'grab_assets'));
-  assert.equal(TOOL_DEFINITIONS.length, 9);
+  assert.equal(TOOL_DEFINITIONS.length, 11);
 });
 
 test('MCP list_formats returns structured evidence', async () => {

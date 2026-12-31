@@ -10,6 +10,8 @@ import {
   DEFAULT_PROVIDER_BASE_URL, appendTempCredentials, fetchProviderDomains,
   generateTempCredentials, grabTempInbox, waitForProviderMessages,
 } from './email/temp-mail.js';
+import { auditGrab } from './analysis/report.js';
+import { analyzeJavaScriptTarget } from './analysis/javascript.js';
 
 const HELP = `# GrabberAnything — grab web assets and normalize 3D models to GLB
 
@@ -21,6 +23,8 @@ Usage:
   ga convert <url-or-file> [-o out.glb]
   ga temp-mail generate [--domain <csv>] [--provider <api-url>] [--save <file>]
   ga temp-mail inbox [--address <a> --password <p>] [--create] [--watch-seconds <n>]
+  ga analyze-js <url-or-file>   Statically analyze JavaScript (never executed)
+  ga report <grab-dir>          Audit a previous grab: hashes, missing files, coverage
   ga formats                    List native and external format support
   ga doctor                     Check runtime and optional converters
   ga mcp                        Run the MCP stdio server
@@ -43,6 +47,7 @@ Options:
       --include <regex>         Include matching discovered URLs (repeatable/comma-separated)
       --exclude <regex>         Exclude matching URLs (including the seed)
       --cdp-url <ws-url>        Capture JS/WebGL requests through Chrome DevTools Protocol
+      --har <file.har>          Ingest request URLs from a HAR 1.2 capture exported from your own browser
       --wait <ms>               CDP capture wait time (default: 5000)
       --header <name: value>   Extra request header (repeatable; e.g. "Cookie: ..." for your own session)
       --provider <api-url>      Temp-mail provider API base (default: https://api.mail.tm)
@@ -71,7 +76,7 @@ const VALUE_FLAGS = new Map(Object.entries({
   '-c': 'concurrency', '--concurrency': 'concurrency', '--max-pages': 'maxPages',
   '--max-depth': 'maxDepth', '--max-assets': 'maxAssets', '--max-bytes': 'maxBytes', '--max-text-bytes': 'maxTextBytes',
   '--timeout': 'timeout', '--retries': 'retries', '--include': 'include', '--exclude': 'exclude',
-  '--cdp-url': 'cdpUrl', '--wait': 'waitMs', '--converter': 'converter', '--user-agent': 'userAgent', '--header': '__headers',
+  '--cdp-url': 'cdpUrl', '--har': 'harPath', '--wait': 'waitMs', '--converter': 'converter', '--user-agent': 'userAgent', '--header': '__headers',
   '--domain': 'domain', '--provider': 'provider', '--address': 'address', '--password': 'password',
   '--save': 'save', '--watch-seconds': 'watchSeconds', '--username-length': 'usernameLength',
   '--password-length': 'passwordLength', '--max-messages': 'maxMessages',
@@ -81,7 +86,7 @@ const BOOL_FLAGS = new Map(Object.entries({
   '--dry-run': 'dryRun', '--verbose': 'verbose', '-v': 'verbose', '--json': 'json',
   '--no-deep-css': 'deepCss', '--no-deep-js': 'deepJs', '--no-manifests': 'followManifests',
   '--no-resume': 'resume', '--no-keep-source': 'keepSource', '--no-robots': 'respectRobots',
-  '--create': 'create',
+  '--create': 'create', '--no-verify-hashes': 'verifyHashes',
 }));
 
 function booleanFlagValue(flag, value) {
@@ -284,10 +289,24 @@ export async function main(argv = process.argv.slice(2)) {
       await runTempMail(positional[0], normalizeOptions(options), json);
       return;
     }
+    const normalized = normalizeOptions(options);
+    if (command === 'analyze-js') {
+      const target = positional[0];
+      if (!target) throw new Error('analyze-js requires a URL or file path');
+      print(evidence('analyze_javascript', target, await analyzeJavaScriptTarget(target, normalized)), json);
+      return;
+    }
+    if (command === 'report') {
+      const target = positional[0];
+      if (!target) throw new Error('report requires a grab output directory or manifest.json path');
+      const report = await auditGrab(target, { verifyHashes: options.verifyHashes !== false });
+      print(evidence('audit_grab', report.manifestPath, report, { limitations: report.limitations }), json);
+      if (!report.ok) process.exitCode = 1;
+      return;
+    }
     const target = positional[0];
     if (!target && !['grab', 'discover', 'grab-url', 'inspect', 'convert'].includes(command)) throw new Error(`Unknown command ${command}`);
     if (!target && command !== 'grab') throw new Error(`${command} requires a URL or file path`);
-    const normalized = normalizeOptions(options);
     let result;
     if (command === 'grab') result = await grab(target, normalized);
     else if (command === 'discover') result = await discover(target, normalized);

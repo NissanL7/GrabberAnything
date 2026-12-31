@@ -2,6 +2,8 @@
  * Normalized option contract shared by the CLI, library, and MCP server.
  * All limits are explicit so agents can reason about coverage.
  */
+export const VERSION = '0.4.0';
+
 export const DEFAULTS = Object.freeze({
   outDir: './grabbed',
   concurrency: 8,
@@ -26,13 +28,15 @@ export const DEFAULTS = Object.freeze({
   respectRobots: true,
   /** Optional CDP websocket URL for capturing JS-rendered / WebGL traffic. */
   cdpUrl: null,
+  /** Optional HAR 1.2 capture file (.har) whose request URLs are ingested like CDP captures. */
+  harPath: null,
   /** How to handle non-GLB 3D formats: 'auto' uses external CLI converters when present. */
   converter: 'auto',
   types: null,
   include: [],
   exclude: [],
   headers: {},
-  userAgent: 'GrabberAnything/0.3.0 (+https://github.com/NissanL7/GrabberAnything)',
+  userAgent: `GrabberAnything/${VERSION} (+https://github.com/NissanL7/GrabberAnything)`,
   verbose: false,
 });
 

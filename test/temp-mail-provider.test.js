@@ -155,7 +155,7 @@ test('CLI temp-mail subcommand parses provider flags', () => {
 });
 
 test('MCP generate_temp_address returns a usable temp credential', async () => {
-  assert.equal(TOOL_DEFINITIONS.length, 9);
+  assert.equal(TOOL_DEFINITIONS.length, 11);
   const lines = [];
   await handleMcpMessage(
     JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'generate_temp_address', arguments: { domains: ['mail.tm'] } } }),
