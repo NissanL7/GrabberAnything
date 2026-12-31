@@ -12,6 +12,7 @@ import {
 } from './email/temp-mail.js';
 import { auditGrab } from './analysis/report.js';
 import { analyzeJavaScriptTarget } from './analysis/javascript.js';
+import { runInstallationChecks } from './core/healthcheck.js';
 
 const HELP = `# GrabberAnything — grab web assets and normalize 3D models to GLB
 
@@ -27,6 +28,8 @@ Usage:
   ga report <grab-dir>          Audit a previous grab: hashes, missing files, coverage
   ga formats                    List native and external format support
   ga doctor                     Check runtime and optional converters
+  ga check [--no-mcp-probe]     Verify the install and probe the MCP server
+                                (see whether AI clients can connect)
   ga mcp                        Run the MCP stdio server
 
 Options:
@@ -86,7 +89,7 @@ const BOOL_FLAGS = new Map(Object.entries({
   '--dry-run': 'dryRun', '--verbose': 'verbose', '-v': 'verbose', '--json': 'json',
   '--no-deep-css': 'deepCss', '--no-deep-js': 'deepJs', '--no-manifests': 'followManifests',
   '--no-resume': 'resume', '--no-keep-source': 'keepSource', '--no-robots': 'respectRobots',
-  '--create': 'create', '--no-verify-hashes': 'verifyHashes',
+  '--create': 'create', '--no-verify-hashes': 'verifyHashes', '--no-mcp-probe': 'probeMcp',
 }));
 
 function booleanFlagValue(flag, value) {
@@ -216,6 +219,7 @@ async function runTempMail(subcommand, options, json) {
       console.log(`Email:    ${credentials.address}`);
       console.log(`Password: ${credentials.password}`);
       console.log(`Saved to: ${savePath} (plaintext — keep private)`);
+      console.error('Note: this address was generated locally — it cannot receive mail unless the domain MX routes to a mailbox you control. For a real receiving mailbox use its provider API: ga temp-mail inbox --create --provider <api-url>');
     }
     return;
   }
@@ -285,6 +289,21 @@ export async function main(argv = process.argv.slice(2)) {
     }
     if (command === 'formats') { print(formatCatalog(), json); return; }
     if (command === 'doctor') { await doctor(json); return; }
+    if (command === 'check') {
+      const health = await runInstallationChecks({ probeMcp: options.probeMcp !== false });
+      if (json) {
+        console.log(JSON.stringify(health, null, 2));
+      } else {
+        console.log(`GrabberAnything v${health.version} install check (${health.node}, ${health.platform})`);
+        for (const item of health.checks) {
+          const mark = item.status === 'pass' ? 'PASS' : item.status === 'warn' ? 'WARN' : 'FAIL';
+          console.log(`[${mark}] ${item.label} — ${item.detail}`);
+        }
+        console.log(`\n${health.summary.pass} passed, ${health.summary.warn} warning(s), ${health.summary.fail} failed.`);
+      }
+      if (!health.ok) process.exitCode = 1;
+      return;
+    }
     if (command === 'temp-mail') {
       await runTempMail(positional[0], normalizeOptions(options), json);
       return;

@@ -52,6 +52,10 @@ ga report ./grabbed
 
 # Statically analyze a JS bundle without executing it
 ga analyze-js https://example.com/static/app.js
+
+# Verify the install — Node version, dependencies, and a live MCP probe
+# (answers "can an AI client actually connect to this plugin?")
+ga check
 ```
 
 The command is also available as `node src/cli.js` without linking the package.
@@ -104,7 +108,7 @@ metadata/`server/discover` flow, and exposes these tools:
 | `inspect_model` | Inspect a local file or remote model and report facts/limits. |
 | `convert_model` | Convert a local file or URL to a `.glb` destination. |
 | `list_formats` | List native, external, and detection-only format support. |
-| `doctor` | Check runtime capabilities and optional converters. |
+| `doctor` | Check runtime capabilities and optional converters. With `deep: true`, also run full installation checks (entry files, dependency resolution, version consistency). |
 | `generate_temp_address` | Generate a local temp address + password (`saved_emails.txt` format). |
 | `check_temp_inbox` | Poll a temp-mail provider API mailbox and save messages as `.eml` + attachments. |
 | `audit_grab` | Audit a saved grab against its manifest: SHA-256 verification, missing files, path escapes, coverage, and explicit unknowns. |
@@ -265,6 +269,10 @@ ga temp-mail inbox --address you@mail.tm --password '...' --out ./grabbed/temp-i
 ```
 
 Provider limits are the provider's terms, rate limits, and mailbox expiry.
+The client honors `429` responses with bounded backoff (honoring
+`Retry-After`) instead of failing immediately, and an empty provider domain
+list (e.g. mail.tm currently returning zero domains) surfaces as a distinct
+`provider_no_domains` error — a provider-side condition, not a config error.
 Use this for your own testing/privacy mailboxes — not to bypass another
 service's sign-in, paywall, or bot controls.
 

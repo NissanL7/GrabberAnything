@@ -46,9 +46,19 @@ function randomString(chars, length) {
 }
 
 function normalizeDomains(domains) {
-  const list = (Array.isArray(domains) ? domains : String(domains || '').split(','))
+  const raw = (Array.isArray(domains) ? domains : String(domains || '').split(','))
     .map((d) => String(d).trim().toLowerCase().replace(/^@/, ''))
-    .filter((d) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(d));
+    .filter(Boolean);
+  if (!raw.length) {
+    // Distinct from "the user passed garbage": an EMPTY list almost always
+    // means a provider returned zero domains (mail.tm currently does this),
+    // which is a provider-side condition, not a configuration error.
+    throw tempError(
+      'provider_no_domains',
+      'No email domains available: the provider returned an empty domain list. This is provider-side (no active domain to create a mailbox on right now), not a configuration error. Retry later, or pass --provider <api-url> for another mail.tm-compatible provider, or supply your own domain with --domain if you control its MX records.',
+    );
+  }
+  const list = raw.filter((d) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(d));
   if (!list.length) {
     throw tempError('invalid_option', `No usable email domain in ${JSON.stringify(domains)}; expected like "mail.example"`);
   }
@@ -137,12 +147,47 @@ async function providerFetch(url, { method = 'GET', token, body, timeoutMs = 200
   }
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function retryAfterMs(headers, capMs = 120000) {
+  const raw = headers?.get?.('retry-after');
+  if (!raw) return null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, capMs);
+  const when = Date.parse(raw);
+  return Number.isFinite(when) ? Math.min(Math.max(0, when - Date.now()), capMs) : null;
+}
+
 async function providerJson(baseUrl, pathname, options = {}) {
   const url = providerUrl(baseUrl, pathname);
-  const res = await providerFetch(url, options);
-  const text = await res.text();
-  if (!res.ok) {
-    throw tempError(`provider_http_${res.status}`, `Provider request failed: ${options.method || 'GET'} ${url} -> HTTP ${res.status}${text ? `: ${text.slice(0, 300)}` : ''}`, { status: res.status });
+  // Providers rate-limit (e.g. mail.tm: ~40 req/60s on some endpoints, plus
+  // account-creation limits). A 429 is a "wait a moment" signal, not a hard
+  // failure: honor Retry-After when present, otherwise back off
+  // exponentially under a small retry budget instead of failing the grab.
+  const maxRateLimitRetries = options.maxRateLimitRetries ?? 3;
+  const baseDelayMs = options.rateLimitBaseDelayMs ?? 1000;
+  let lastRetryAfterMs = null;
+  let text;
+  for (let attempt = 0; ; attempt++) {
+    const res = await providerFetch(url, options);
+    text = await res.text();
+    if (res.status === 429 && attempt < maxRateLimitRetries) {
+      lastRetryAfterMs = retryAfterMs(res.headers);
+      const delay = lastRetryAfterMs ?? Math.min(baseDelayMs * 2 ** attempt, 30000);
+      await sleep(delay);
+      continue;
+    }
+    if (!res.ok) {
+      const rateLimited = res.status === 429;
+      throw tempError(
+        `provider_http_${res.status}`,
+        `Provider request failed: ${options.method || 'GET'} ${url} -> HTTP ${res.status}${rateLimited ? ' (rate limited by the provider; wait and retry — polling loops should be spaced out)' : ''}${text ? `: ${text.slice(0, 300)}` : ''}`,
+        { status: res.status, ...(rateLimited ? { retryAfterMs: retryAfterMs(res.headers) ?? lastRetryAfterMs } : {}) },
+      );
+    }
+    break;
   }
   try {
     return JSON.parse(text);

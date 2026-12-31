@@ -1,6 +1,7 @@
 export { grab, discover, grabUrl, Grabber } from './core/crawler.js';
 export { normalizeOptions, DEFAULTS, OptionError } from './core/options.js';
 export { evidence, failure, limitation, evidenceIdFor } from './core/evidence.js';
+export { runInstallationChecks, EXPECTED_MCP_TOOLS } from './core/healthcheck.js';
 export { auditGrab } from './analysis/report.js';
 export { analyzeJavaScript, analyzeJavaScriptTarget } from './analysis/javascript.js';
 export { extractHarEntries, MAX_HAR_ENTRIES } from './discovery/har.js';

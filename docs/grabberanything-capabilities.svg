@@ -6,7 +6,7 @@
   <text x="50" y="118" font-size="27" fill="#A9C4F5">What can it do?  AI-usable web asset grabber with a GLB-first 3D pipeline</text>
   <rect x="1320" y="36" width="240" height="74" rx="16" fill="#2563EB"/>
   <text x="1440" y="82" font-size="26" font-weight="bold" fill="#FFFFFF" text-anchor="middle">CLI + MCP + API</text>
-  <text x="1440" y="134" font-size="21" fill="#7FA0D8" text-anchor="middle">v0.4.0 · Node 22+</text>
+  <text x="1440" y="134" font-size="21" fill="#7FA0D8" text-anchor="middle">v0.5.0 · Node 22+</text>
 
   <!-- Card 1 -->
   <rect x="40" y="175" width="750" height="168" rx="18" fill="#FFFFFF" stroke="#D7DEE8" stroke-width="2"/>
@@ -74,7 +74,7 @@
   <text x="158" y="785" font-size="30" font-weight="bold" fill="#12263F">FOR HUMANS + AI AGENTS</text>
   <text x="158" y="821" font-size="24" fill="#3D5069">CLI · JavaScript library · MCP server tools:</text>
   <text x="158" y="855" font-size="24" fill="#3D5069">grab, discover, inspect, convert, formats,</text>
-  <text x="158" y="889" font-size="24" fill="#3D5069">doctor, temp-mail, report, analyze-js · 11 MCP tools</text>
+  <text x="158" y="889" font-size="24" fill="#3D5069">doctor, check, temp-mail, report, analyze-js</text>
 
   <!-- Card 8 -->
   <rect x="810" y="733" width="750" height="168" rx="18" fill="#FFFFFF" stroke="#D7DEE8" stroke-width="2"/>
@@ -92,7 +92,7 @@
   <text x="70" y="998" font-family="DejaVu Sans Mono, monospace" font-size="25" fill="#E6EEFF">$ ga grab https://your-site.test --types model,texture,email --crawl-pages</text>
   <text x="70" y="1032" font-family="DejaVu Sans Mono, monospace" font-size="25" fill="#E6EEFF">$ ga discover https://your-inbox.test --types email,data --json</text>
   <text x="70" y="1066" font-family="DejaVu Sans Mono, monospace" font-size="25" fill="#E6EEFF">$ ga temp-mail inbox --create --watch-seconds 180</text>
-  <text x="70" y="1100" font-family="DejaVu Sans Mono, monospace" font-size="25" fill="#E6EEFF">$ ga report ./grabbed        $ ga analyze-js ./app.js</text>
+  <text x="70" y="1100" font-family="DejaVu Sans Mono, monospace" font-size="25" fill="#E6EEFF">$ ga report ./grabbed        $ ga check</text>
 
   <text x="800" y="1164" font-size="23" fill="#5B6B82" text-anchor="middle">MIT License · Node.js 22 or newer · Only grab assets you own or are authorized to archive</text>
 </svg>

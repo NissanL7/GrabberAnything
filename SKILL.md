@@ -19,6 +19,10 @@ inspect a 3D file, or convert a model to GLB.
 
 ## Recommended workflow
 
+0. Before the first grab in a fresh environment, verify the install with the
+   `doctor` tool (`deep: true`) or the CLI `ga check`: Node >= 22, `cheerio`
+   resolvable, entry files present, version consistent. If install checks
+   fail, fix the install (`npm install`, Node 22) before debugging websites.
 1. Call `discover_assets` with the target URL and a small `maxPages`/`maxAssets`
    budget. Ask the user to confirm authorization if it is not already clear.
 2. Review `data.assets`, `data.pages`, and `data.limitations`. Distinguish
