@@ -27,7 +27,8 @@ Options:
       --max-depth <n>           Maximum crawl depth (default: 2)
       --max-assets <n>          Discovery cap (default: 500)
       --max-bytes <n>           Per-file byte cap (default: 104857600)
-      --same-domain             Only discover same-origin assets
+      --max-text-bytes <n>      Parsed text-document cap (default: 8388608)
+      --same-domain             Only discover same-origin assets and redirects
       --no-deep-css             Do not parse downloaded CSS
       --no-deep-js              Do not parse downloaded JavaScript
       --no-manifests            Do not follow glTF/JSON/XML manifests
@@ -53,7 +54,7 @@ Only grab assets you own or are authorized to archive. See DISCLAIMER.md.
 const VALUE_FLAGS = new Map(Object.entries({
   '-o': 'outDir', '--out': 'outDir', '-t': 'types', '--types': 'types',
   '-c': 'concurrency', '--concurrency': 'concurrency', '--max-pages': 'maxPages',
-  '--max-depth': 'maxDepth', '--max-assets': 'maxAssets', '--max-bytes': 'maxBytes',
+  '--max-depth': 'maxDepth', '--max-assets': 'maxAssets', '--max-bytes': 'maxBytes', '--max-text-bytes': 'maxTextBytes',
   '--timeout': 'timeout', '--retries': 'retries', '--include': 'include', '--exclude': 'exclude',
   '--cdp-url': 'cdpUrl', '--wait': 'waitMs', '--converter': 'converter', '--user-agent': 'userAgent',
 }));
@@ -64,7 +65,22 @@ const BOOL_FLAGS = new Map(Object.entries({
   '--no-resume': 'resume', '--no-keep-source': 'keepSource', '--no-robots': 'respectRobots',
 }));
 
-function parseArgs(argv) {
+function booleanFlagValue(flag, value) {
+  const normalized = String(value).trim().toLowerCase();
+  let parsed;
+  if (['true', '1', 'yes', 'on'].includes(normalized)) parsed = true;
+  else if (['false', '0', 'no', 'off'].includes(normalized)) parsed = false;
+  else throw new Error(`Invalid boolean value for ${flag}: ${value}`);
+  return flag.startsWith('--no-') ? !parsed : parsed;
+}
+
+function setValueOption(options, key, value) {
+  if ((key === 'include' || key === 'exclude') && options[key] !== undefined) {
+    options[key] = [...(Array.isArray(options[key]) ? options[key] : [options[key]]), value];
+  } else options[key] = value;
+}
+
+export function parseArgs(argv) {
   const command = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'help';
   const args = command === 'help' ? argv : argv.slice(1);
   const options = {};
@@ -77,14 +93,15 @@ function parseArgs(argv) {
     if (arg.startsWith('--') && arg.includes('=')) {
       const [flag, ...rest] = arg.split('=');
       const value = rest.join('=');
-      if (VALUE_FLAGS.has(flag)) options[VALUE_FLAGS.get(flag)] = value;
-      else if (BOOL_FLAGS.has(flag)) options[BOOL_FLAGS.get(flag)] = value !== 'false';
+      if (flag === '--json') json = booleanFlagValue(flag, value);
+      else if (VALUE_FLAGS.has(flag)) setValueOption(options, VALUE_FLAGS.get(flag), value);
+      else if (BOOL_FLAGS.has(flag)) options[BOOL_FLAGS.get(flag)] = booleanFlagValue(flag, value);
       else throw new Error(`Unknown option ${flag}`);
       continue;
     }
     if (VALUE_FLAGS.has(arg)) {
       if (i + 1 >= args.length) throw new Error(`Missing value for ${arg}`);
-      options[VALUE_FLAGS.get(arg)] = args[++i];
+      setValueOption(options, VALUE_FLAGS.get(arg), args[++i]);
       continue;
     }
     if (BOOL_FLAGS.has(arg)) {
@@ -96,8 +113,9 @@ function parseArgs(argv) {
     if (arg.startsWith('-')) throw new Error(`Unknown option ${arg}`);
     positional.push(arg);
   }
-  if (options.include) options.include = Array.isArray(options.include) ? options.include : String(options.include).split(',');
-  if (options.exclude) options.exclude = Array.isArray(options.exclude) ? options.exclude : String(options.exclude).split(',');
+  const splitList = (value) => (Array.isArray(value) ? value : [value]).flatMap((item) => String(item).split(',')).map((item) => item.trim()).filter(Boolean);
+  if (options.include) options.include = splitList(options.include);
+  if (options.exclude) options.exclude = splitList(options.exclude);
   if (options.waitMs != null) options.waitMs = Number(options.waitMs);
   return { command, options: { ...options, json }, positional };
 }

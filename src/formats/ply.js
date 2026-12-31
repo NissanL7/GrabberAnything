@@ -1,4 +1,5 @@
 import { buildMeshGlb, trianglePrimitive, triangleNormal } from './mesh.js';
+import { FormatError, toBuffer } from './glb.js';
 
 const TYPE_SIZES = {
   char: 1, int8: 1, uchar: 1, uint8: 1,
@@ -116,7 +117,8 @@ function parseBinary(buffer, header) {
   return elements;
 }
 
-export function parsePly(buffer) {
+function parsePlyUnsafe(buffer) {
+  buffer = toBuffer(buffer, 'PLY');
   const header = parseHeader(buffer);
   if (!['ascii', 'binary_little_endian', 'binary_big_endian'].includes(header.format)) {
     throw new Error(`Unsupported PLY format ${header.format}`);
@@ -126,6 +128,16 @@ export function parsePly(buffer) {
   const faces = elements.find((element) => element.name === 'face')?.rows || [];
   if (!vertices.length) throw new Error('PLY contains no vertices');
   return { header, vertices, faces };
+}
+
+export function parsePly(buffer) {
+  try {
+    return parsePlyUnsafe(buffer);
+  } catch (error) {
+    if (error instanceof FormatError) throw error;
+    const value = error || {};
+    throw new FormatError(value.code || 'invalid_ply', value.message || String(error));
+  }
 }
 
 export function convertPly(buffer) {
@@ -152,7 +164,7 @@ export function convertPly(buffer) {
   // PLY files without faces are commonly point clouds; make one triangle per
   // consecutive triple only when explicitly requested by having no faces is
   // not safe, so report that limitation instead of inventing geometry.
-  if (!corners.length) throw new Error('PLY contains no polygonal faces');
+  if (!corners.length) throw new FormatError('invalid_ply', 'PLY contains no polygonal faces');
   const result = buildMeshGlb({ name: 'PLY mesh', primitives: [trianglePrimitive(corners)] });
   return { ...result, vertexCount: vertices.length, faceCount: faces.length, limitations: [] };
 }

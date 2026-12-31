@@ -1,5 +1,5 @@
 export { grab, discover, grabUrl, Grabber } from './core/crawler.js';
-export { normalizeOptions, DEFAULTS } from './core/options.js';
+export { normalizeOptions, DEFAULTS, OptionError } from './core/options.js';
 export { evidence, failure, limitation } from './core/evidence.js';
 export { inspectTarget, convertTarget, readTarget, formatCatalog } from './core/target.js';
 export * from './formats/index.js';

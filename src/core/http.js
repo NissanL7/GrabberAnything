@@ -88,58 +88,113 @@ export function robotsAllows(rules, url) {
   return best ? best.allow : true;
 }
 
+function requestError(code, message, details = {}) {
+  const error = new Error(message);
+  error.code = code;
+  error.retryable = false;
+  Object.assign(error, details);
+  return error;
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
+
 export class HttpClient {
   constructor(options) {
     this.options = options;
     this.headers = {
-      'User-Agent': options.userAgent,
+      'User-Agent': options.userAgent || 'GrabberAnything/0.1',
       ...options.headers,
     };
     this.robotsCache = new Map();
     this.robotsWarnings = [];
   }
 
-  /** Perform one HTTP request with timeout, retries, and a hard byte cap. */
-  async request(url, { maxBytes, headers = {}, timeout, retries } = {}) {
-    const limit = maxBytes ?? this.options.maxBytes;
-    const attemptTimeout = timeout ?? this.options.timeout;
-    const maxRetries = retries ?? this.options.retries;
+  /** Perform one HTTP request with timeout, retries, redirect policy, and a hard byte cap. */
+  async request(url, { maxBytes, headers = {}, timeout, retries, checkRedirectPolicy = true } = {}) {
+    let initialOrigin;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('unsupported protocol');
+      initialOrigin = parsed.origin;
+    } catch {
+      throw requestError('invalid_url', `Invalid HTTP(S) URL: ${url}`);
+    }
+    const allowedOrigin = this.options.rootOrigin || initialOrigin;
+    const limit = maxBytes ?? this.options.maxBytes ?? 100 * 1024 * 1024;
+    const attemptTimeout = timeout ?? this.options.timeout ?? 20000;
+    const maxRetries = retries ?? this.options.retries ?? 2;
     let lastError;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), attemptTimeout);
       try {
-        const res = await fetch(url, {
-          method: 'GET',
-          redirect: 'follow',
-          headers: { ...this.headers, ...headers },
-          signal: controller.signal,
-        });
-        if (!res.ok) {
-          const err = new Error(`HTTP ${res.status} ${res.statusText}`);
-          err.status = res.status;
-          err.retryable = res.status === 408 || res.status === 429 || res.status >= 500;
-          throw err;
+        let currentUrl = url;
+        let currentHeaders = { ...this.headers, ...headers };
+        for (let redirectCount = 0; ; redirectCount++) {
+          const res = await fetch(currentUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            headers: currentHeaders,
+            signal: controller.signal,
+          });
+          if (REDIRECT_STATUSES.has(res.status)) {
+            const location = res.headers.get('location');
+            if (res.body) await res.body.cancel().catch(() => {});
+            if (!location) throw requestError('invalid_redirect', `HTTP ${res.status} redirect has no Location header`, { url: currentUrl, status: res.status });
+            let nextUrl;
+            try { nextUrl = new URL(location, currentUrl).href; }
+            catch { throw requestError('invalid_redirect', `Invalid redirect Location: ${location}`, { url: currentUrl, status: res.status }); }
+            let nextOrigin;
+            try {
+              const parsed = new URL(nextUrl);
+              if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('unsupported protocol');
+              nextOrigin = parsed.origin;
+            } catch {
+              throw requestError('redirect_blocked', `Redirect to a non-HTTP URL was blocked: ${nextUrl}`, { url: currentUrl, redirectUrl: nextUrl });
+            }
+            if (redirectCount >= 10) throw requestError('too_many_redirects', `Too many redirects while fetching ${url}`, { url });
+            if (this.options.sameDomain && nextOrigin !== allowedOrigin) {
+              throw requestError('redirect_blocked', `Cross-origin redirect blocked by sameDomain: ${nextUrl}`, { url: currentUrl, redirectUrl: nextUrl });
+            }
+            // Checking policy before the next fetch is important: following a
+            // redirect first would already have downloaded the protected body.
+            if (checkRedirectPolicy && !await this.isAllowed(nextUrl)) {
+              throw requestError('redirect_blocked', `Redirect blocked by robots.txt, include, or exclude policy: ${nextUrl}`, { url: currentUrl, redirectUrl: nextUrl });
+            }
+            if (nextOrigin !== new URL(currentUrl).origin) {
+              currentHeaders = Object.fromEntries(Object.entries(currentHeaders).filter(([key]) => !SENSITIVE_HEADERS.has(key.toLowerCase())));
+            }
+            currentUrl = nextUrl;
+            continue;
+          }
+          if (!res.ok) {
+            if (res.body) await res.body.cancel().catch(() => {});
+            const err = new Error(`HTTP ${res.status} ${res.statusText}`);
+            err.status = res.status;
+            err.retryable = res.status === 408 || res.status === 429 || res.status >= 500;
+            throw err;
+          }
+          const declared = Number(res.headers.get('content-length'));
+          if (Number.isFinite(declared) && declared > limit) {
+            const err = new Error(`Asset exceeds maxBytes (${declared} > ${limit})`);
+            err.code = 'too_large';
+            err.retryable = false;
+            throw err;
+          }
+          const buffer = await this.#readCapped(res, limit);
+          return {
+            url,
+            finalUrl: currentUrl,
+            status: res.status,
+            headers: res.headers,
+            contentType: res.headers.get('content-type') || '',
+            buffer,
+          };
         }
-        const declared = Number(res.headers.get('content-length'));
-        if (Number.isFinite(declared) && declared > limit) {
-          const err = new Error(`Asset exceeds maxBytes (${declared} > ${limit})`);
-          err.code = 'too_large';
-          err.retryable = false;
-          throw err;
-        }
-        const buffer = await this.#readCapped(res, limit);
-        return {
-          url,
-          finalUrl: res.url || url,
-          status: res.status,
-          headers: res.headers,
-          contentType: res.headers.get('content-type') || '',
-          buffer,
-        };
       } catch (error) {
         lastError = error;
-        const retryable = error.retryable !== false && error.code !== 'too_large';
+        const retryable = error.retryable !== false && error.code !== 'too_large' && !String(error.code || '').startsWith('redirect_') && error.code !== 'too_many_redirects' && error.code !== 'invalid_url';
         if (!retryable || attempt === maxRetries) break;
         await new Promise((r) => setTimeout(r, Math.min(1500, 150 * 2 ** attempt)));
       } finally {
@@ -179,12 +234,29 @@ export class HttpClient {
     return Buffer.concat(chunks, size);
   }
 
+  async #assertAllowed(url, extra) {
+    if (extra.checkRedirectPolicy === false) return;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('unsupported protocol');
+    } catch {
+      throw requestError('invalid_url', `Invalid HTTP(S) URL: ${url}`);
+    }
+    if (!await this.isAllowed(url)) {
+      const error = new Error(`URL blocked by robots.txt, include, or exclude policy: ${url}`);
+      error.code = 'blocked_by_policy';
+      throw error;
+    }
+  }
+
   async getText(url, extra = {}) {
+    await this.#assertAllowed(url, extra);
     const res = await this.request(url, { maxBytes: this.options.maxTextBytes, ...extra });
     return { ...res, text: res.buffer.toString('utf8').replace(/^\uFEFF/, '') };
   }
 
   async getBuffer(url, extra = {}) {
+    await this.#assertAllowed(url, extra);
     return this.request(url, extra);
   }
 
@@ -198,8 +270,10 @@ export class HttpClient {
         maxBytes: 256 * 1024,
         retries: 0,
         timeout: Math.min(5000, this.options.timeout),
+        // Robots retrieval itself must not recursively invoke isAllowed().
+        checkRedirectPolicy: false,
       });
-      rules = parseRobots(res.buffer.toString('utf8'), this.options.userAgent);
+      rules = parseRobots(res.buffer.toString('utf8'), this.options.userAgent || '*');
     } catch {
       this.robotsWarnings.push(limitation('robots_unavailable', `Could not read ${origin}/robots.txt`));
     }
@@ -208,8 +282,18 @@ export class HttpClient {
   }
 
   async isAllowed(url) {
-    if (this.options.include.length && !this.options.include.some((re) => re.test(url))) return false;
-    if (this.options.exclude.some((re) => re.test(url))) return false;
+    let parsed;
+    try {
+      parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    } catch {
+      return false;
+    }
+    if (this.options.sameDomain && this.options.rootOrigin && parsed.origin !== this.options.rootOrigin) return false;
+    const includes = this.options.include || [];
+    const excludes = this.options.exclude || [];
+    if (includes.length && !includes.some((re) => re.test(url))) return false;
+    if (excludes.some((re) => re.test(url))) return false;
     if (!this.options.respectRobots) return true;
     try {
       const rules = await this.robotsRulesFor(url);

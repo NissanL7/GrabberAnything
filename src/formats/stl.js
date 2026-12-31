@@ -1,4 +1,5 @@
 import { buildMeshGlb, trianglePrimitive, triangleNormal } from './mesh.js';
+import { FormatError, toBuffer } from './glb.js';
 
 function validNormal(normal) {
   return normal && Math.hypot(...normal) > 1e-12 ? normal : null;
@@ -51,11 +52,12 @@ function asciiTriangles(text) {
 }
 
 export function parseStl(buffer) {
+  buffer = toBuffer(buffer, 'STL');
   const binary = binaryTriangles(buffer);
   if (binary) return { format: 'binary', triangles: binary };
   const text = buffer.toString('utf8');
   const triangles = asciiTriangles(text);
-  if (!triangles.length) throw new Error('STL contains no valid triangles');
+  if (!triangles.length) throw new FormatError('invalid_stl', 'STL contains no valid triangles');
   return { format: 'ascii', triangles };
 }
 

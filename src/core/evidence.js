@@ -5,7 +5,9 @@
  */
 
 export function limitation(code, message, details = {}) {
-  return { code, message, ...details };
+  // Details describe the failure; they must not accidentally replace its
+  // stable machine-readable code or message.
+  return { ...details, code, message };
 }
 
 export function evidence(operation, target, data, extra = {}) {

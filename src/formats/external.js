@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { FormatError, parseGlb } from './glb.js';
+import { FormatError, parseGlb, toBuffer } from './glb.js';
 
 function run(command, args, timeout) {
   return new Promise((resolve, reject) => {
@@ -36,6 +36,7 @@ function run(command, args, timeout) {
  * with fixed argument arrays; no website content is interpreted as a command.
  */
 export async function convertExternal(format, buffer, options = {}) {
+  buffer = toBuffer(buffer, format);
   const custom = options.converterCommands?.[format];
   const command = custom?.command || (options.converter === 'assimp' || options.converter === 'auto' ? 'assimp' : null);
   if (!command) {
