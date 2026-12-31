@@ -99,6 +99,8 @@ metadata/`server/discover` flow, and exposes these tools:
 | `convert_model` | Convert a local file or URL to a `.glb` destination. |
 | `list_formats` | List native, external, and detection-only format support. |
 | `doctor` | Check runtime capabilities and optional converters. |
+| `generate_temp_address` | Generate a local temp address + password (`saved_emails.txt` format). |
+| `check_temp_inbox` | Poll a temp-mail provider API mailbox and save messages as `.eml` + attachments. |
 
 Tool replies contain both text JSON and `structuredContent`. Errors use MCP's
 `isError` result convention. Read `limitations` and `warnings` before telling a
@@ -214,18 +216,49 @@ with `--cdp-url` — imports the target origin's cookies from your own browser
 session. Without CDP you can pass your own session cookie explicitly, e.g.
 `--header "Cookie: name=value"` copied from your browser for a mailbox you
 created. Cookie/header values are never written to `manifest.json`. Still
-unsupported by design: creating an address, signing up or logging in for
-you, and POST-only polling endpoints without CDP (with CDP, your browser
-makes those calls and the results are captured).
+unsupported by design: signing up or logging in for you on services without
+a provider API, and POST-only polling endpoints without CDP (with CDP, your
+browser makes those calls and the results are captured). Creating a mailbox
+*at a configured provider through its public API* is supported — see below.
 
 If the mailbox only exists after JavaScript runs in a browser you control,
 use `--cdp-url` as described above; CDP captures of inbox API calls are
-followed the same way, and its session cookies are imported automatically. Limits stay explicit: the tool never creates
-disposable addresses, signs up, solves challenges, or bypasses robots.txt,
+followed the same way, and its session cookies are imported automatically. Limits stay explicit: the tool never
+signs up, solves challenges, or bypasses robots.txt,
 authentication, or expiry — endpoints that expire or refuse the fetch appear
 as limitations in the manifest, not empty successes. A runnable offline
 demonstration with a local fixture inbox is in
 [examples/temp-mail/](examples/temp-mail/README.md).
+
+### Generate + receive a test mailbox (provider API)
+
+Local temp-address generation (the pattern in
+[universityofkalilinux/tempmail_generator](https://github.com/universityofkalilinux/tempmail_generator))
+creates a random address and password and saves them as `address,password`
+lines in `saved_emails.txt` — but by itself it **cannot receive mail**: its
+default domains (`example.com`, `testmail.com`, `temp.org`) only receive mail
+if you own those domains and their MX records. GrabberAnything reimplements
+that generator pattern independently in JavaScript (the reference repository
+has no license file, so no code was copied) and keeps the same credentials
+file format, then pairs it with a provider that publishes an API for exactly
+this — [mail.tm](https://api.mail.tm) by default — so addresses actually
+receive mail:
+
+```bash
+# Local address + password only (saved_emails.txt, plaintext — keep private)
+ga temp-mail generate
+ga temp-mail generate --provider https://api.mail.tm   # address @ a real provider domain
+
+# Create a provider mailbox, wait for mail, then save .eml + attachments + manifest.json
+ga temp-mail inbox --create --watch-seconds 180 --out ./grabbed/temp-inbox
+
+# Existing mailbox (password via flag or GRABBER_TEMP_PASSWORD env; never stored in the manifest)
+ga temp-mail inbox --address you@mail.tm --password '...' --out ./grabbed/temp-inbox
+```
+
+Provider limits are the provider's terms, rate limits, and mailbox expiry.
+Use this for your own testing/privacy mailboxes — not to bypass another
+service's sign-in, paywall, or bot controls.
 
 ## Options
 
@@ -250,6 +283,7 @@ demonstration with a local fixture inbox is in
 | `--no-keep-source` | off | Do not retain converted source files |
 | `--no-robots` | off | Disable robots.txt enforcement (use only when authorized) |
 | `--cdp-url` / `--wait` | none / 5000 | Optional browser capture |
+| `--header <name: value>` | none | Extra request header, repeatable (e.g. your own session `Cookie: ...`) |
 
 ## Output and evidence
 
@@ -316,6 +350,11 @@ copying their code:
   (polled JSON inbox, per-message `.eml` downloads) behind the `email` asset
   category and the [examples/temp-mail](examples/temp-mail/README.md) fixture.
   Reference study only; no code or assets were copied from it.
+- [universityofkalilinux/tempmail_generator](https://github.com/universityofkalilinux/tempmail_generator)
+  — local temp address/password generation and the `saved_emails.txt`
+  credentials format reimplemented independently for `ga temp-mail`
+  (that repository has no license file, so no code was copied; its domains
+  alone cannot receive mail, hence the provider-API pairing).
 
 ## License
 

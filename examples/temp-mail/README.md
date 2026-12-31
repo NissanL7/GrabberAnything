@@ -60,6 +60,25 @@ line / `message/rfc822` MIME type), so a message served from
 `.bin`. Messages are archived byte-for-byte; they are never converted to
 GLB, and `manifest.json` records each file's SHA-256.
 
+## Receiving real mail (provider API)
+
+Generating an address locally (the pattern in
+[universityofkalilinux/tempmail_generator](https://github.com/universityofkalilinux/tempmail_generator),
+whose `saved_emails.txt` format GrabberAnything now reads/writes too) does
+not by itself receive mail — its default domains cannot deliver unless you
+own them. For real reception use a provider with a public API (mail.tm by
+default):
+
+```bash
+ga temp-mail generate --provider https://api.mail.tm   # address + password -> saved_emails.txt
+ga temp-mail inbox --create --watch-seconds 180 --out ./grabbed/temp-inbox
+```
+
+The second command creates the mailbox at the provider, prints its address,
+polls for mail, and saves each message as `.eml` (plus attachments) with a
+manifest that never contains the password or token. Credentials files are
+plaintext — keep them private, and follow the provider's terms/rate limits.
+
 ## Applying this to a real disposable-mail site
 
 Only grab pages and endpoints you are authorized to archive — for a
