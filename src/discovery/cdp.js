@@ -3,9 +3,9 @@
  * WebGL loaders. It only attaches to a user-supplied websocket endpoint.
  */
 export async function captureWithCdp(targetUrl, cdpUrl, waitMs = 5000) {
-  if (!cdpUrl) return { urls: [], limitations: [{ code: 'cdp_not_configured', message: 'No CDP websocket URL supplied' }] };
+  if (!cdpUrl) return { urls: [], cookies: null, limitations: [{ code: 'cdp_not_configured', message: 'No CDP websocket URL supplied' }] };
   if (typeof WebSocket === 'undefined') {
-    return { urls: [], limitations: [{ code: 'cdp_unsupported', message: 'This Node.js runtime has no WebSocket implementation' }] };
+    return { urls: [], cookies: null, limitations: [{ code: 'cdp_unsupported', message: 'This Node.js runtime has no WebSocket implementation' }] };
   }
   const limitations = [];
   const urls = new Set();
@@ -67,7 +67,7 @@ export async function captureWithCdp(targetUrl, cdpUrl, waitMs = 5000) {
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(waitMs, 60000))));
     try {
       const result = await send('Runtime.evaluate', {
-        expression: `JSON.stringify({resources: performance.getEntriesByType('resource').map(e => e.name), dom: [...document.querySelectorAll('[src],[href],[data],[poster],[data-src],[data-url],[data-asset],[data-model]')].flatMap(e => ['src','href','data','poster','data-src','data-url','data-asset','data-model'].map(a => e.getAttribute(a)).filter(Boolean))})`,
+        expression: `JSON.stringify({resources: performance.getEntriesByType('resource').map(e => e.name), dom: [...document.querySelectorAll('[src],[href],[data],[poster],[data-src],[data-url],[data-asset],[data-model],[data-download],[data-attachment]')].flatMap(e => ['src','href','data','poster','data-src','data-url','data-asset','data-model','data-download','data-attachment'].map(a => e.getAttribute(a)).filter(Boolean))})`,
         returnByValue: true,
       });
       const value = JSON.parse(result.result?.value || '{}');
@@ -77,10 +77,39 @@ export async function captureWithCdp(targetUrl, cdpUrl, waitMs = 5000) {
     } catch (error) {
       limitations.push({ code: 'cdp_evaluate_failed', message: error.message });
     }
-    return { urls: [...urls], limitations };
+    // Session cookies: a JS-shell inbox (temp-mail style) rejects API and
+    // .eml requests that arrive without the mailbox cookie your browser
+    // holds. Read this origin's cookies from the user's own browser session
+    // so captured URLs can actually be downloaded afterwards. Values are
+    // used only as the Cookie request header for this run and are stripped
+    // from manifests/results by the crawler's safeOptions().
+    let cookieHeader = null;
+    try {
+      const host = targetUrl ? new URL(targetUrl).hostname.toLowerCase() : '';
+      let cookies = [];
+      try {
+        const result = await send('Network.getCookies', targetUrl ? { urls: [targetUrl] } : {});
+        cookies = result.cookies || [];
+      } catch { /* fall through to Storage.getCookies */ }
+      if (!cookies.length) {
+        const result = await send('Storage.getCookies', {});
+        cookies = (result.cookies || []).filter((cookie) => {
+          const domain = String(cookie.domain || '').replace(/^\./, '').toLowerCase();
+          return host && (host === domain || host.endsWith(`.${domain}`));
+        });
+      }
+      const nowSeconds = Date.now() / 1000;
+      const pairs = cookies
+        .filter((cookie) => cookie.name && (cookie.expires == null || cookie.expires < 0 || cookie.expires > nowSeconds))
+        .map((cookie) => `${cookie.name}=${cookie.value ?? ''}`);
+      if (pairs.length) cookieHeader = [...new Set(pairs)].join('; ');
+    } catch (error) {
+      limitations.push({ code: 'cdp_cookies_unavailable', message: `Could not read browser cookies for this session: ${error.message}` });
+    }
+    return { urls: [...urls], cookies: cookieHeader, limitations };
   } catch (error) {
     limitations.push({ code: 'cdp_capture_failed', message: error.message });
-    return { urls: [...urls], limitations };
+    return { urls: [...urls], cookies: null, limitations };
   } finally {
     try { socket?.close(); } catch { /* already closed */ }
   }

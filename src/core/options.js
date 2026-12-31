@@ -32,7 +32,7 @@ export const DEFAULTS = Object.freeze({
   include: [],
   exclude: [],
   headers: {},
-  userAgent: 'GrabberAnything/0.2 (+https://github.com/NissanL7/GrabberAnything)',
+  userAgent: 'GrabberAnything/0.3.0 (+https://github.com/NissanL7/GrabberAnything)',
   verbose: false,
 });
 

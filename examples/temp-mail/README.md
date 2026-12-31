@@ -39,6 +39,7 @@ What discovery follows on this page:
 | Stylesheet + CSS background image | `<link>` extraction, then deep CSS parsing |
 | Module script and import-map entry | `<script src>`, `type="importmap"` values |
 | Polled inbox JSON (`/api/inbox`, `/api/mail/${id}` prefix) | `fetch(...)` / template-literal extraction in JS; recorded as `data`/`json` so the response is parsed |
+| Mailbox session cookie | `GET /` sets `mailbox=fixture-session`; the API and `.eml` download return **401** without it. GrabberAnything's per-origin cookie jar carries it from the homepage through discovery and download, exactly like a browser session |
 | Message download (`/mail/welcome.eml`) | `<a download>` link, the JSON `download_url` field, and the `attachments[].url` field |
 | Images/links inside the message HTML body | HTML extraction over the JSON `html` field |
 | Links inside the `.eml` HTML part | Text parsing of the downloaded message |
@@ -59,6 +60,25 @@ line / `message/rfc822` MIME type), so a message served from
 `.bin`. Messages are archived byte-for-byte; they are never converted to
 GLB, and `manifest.json` records each file's SHA-256.
 
+## Receiving real mail (provider API)
+
+Generating an address locally (the pattern in
+[universityofkalilinux/tempmail_generator](https://github.com/universityofkalilinux/tempmail_generator),
+whose `saved_emails.txt` format GrabberAnything now reads/writes too) does
+not by itself receive mail — its default domains cannot deliver unless you
+own them. For real reception use a provider with a public API (mail.tm by
+default):
+
+```bash
+ga temp-mail generate --provider https://api.mail.tm   # address + password -> saved_emails.txt
+ga temp-mail inbox --create --watch-seconds 180 --out ./grabbed/temp-inbox
+```
+
+The second command creates the mailbox at the provider, prints its address,
+polls for mail, and saves each message as `.eml` (plus attachments) with a
+manifest that never contains the password or token. Credentials files are
+plaintext — keep them private, and follow the provider's terms/rate limits.
+
 ## Applying this to a real disposable-mail site
 
 Only grab pages and endpoints you are authorized to archive — for a
@@ -69,7 +89,11 @@ to do otherwise.
 - Start with `discover` (or `--dry-run`) and read `limitations` before
   downloading anything.
 - If the inbox contents only appear after JavaScript runs in your browser,
-  capture your own session with `--cdp-url` (see the README's CDP section).
+  capture your own session with `--cdp-url` (see the README's CDP section);
+  the target origin's cookies are imported automatically so captured API
+  and message URLs can be downloaded. Alternatively pass your own session
+  cookie explicitly: `--header "Cookie: mailbox=..."` (value from your own
+  browser's devtools for the mailbox you created).
   GrabberAnything does not create disposable addresses, log in, solve
   challenges, or bypass access controls, and it will not fetch endpoints
   blocked by robots.txt or your `--include`/`--exclude` policy.

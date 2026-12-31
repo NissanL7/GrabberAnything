@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { withServer, route } from './helpers.js';
+import { parseArgs } from '../src/cli.js';
 
 function runCli(args) {
   return new Promise((resolve, reject) => {
@@ -30,6 +31,12 @@ test('CLI convert honors an explicit -o destination', async () => {
     assert.equal(evidence.data.outputPath, output);
     assert.ok((await readFile(output)).length > 12);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('CLI --header parses repeatable name: value headers', () => {
+  const { options } = parseArgs(['grab', 'https://inbox.test', '--header', 'Cookie: mailbox=abc; theme=dark', '--header', 'X-Test: 1']);
+  assert.deepEqual(options.headers, { Cookie: 'mailbox=abc; theme=dark', 'X-Test': '1' });
+  assert.throws(() => parseArgs(['grab', 'https://x.test', '--header', 'NoColonHere']), /Invalid --header/);
 });
 
 test('CLI discover prints discovered assets without --json', async () => {

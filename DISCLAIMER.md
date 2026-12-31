@@ -12,6 +12,10 @@ or converts 3D file formats locally.
   terms of service, or other agreements.
 - Respect `robots.txt` (enforced by default) and rate limits. Do not use this
   tool to bypass paywalls, DRM, authentication, or access controls.
+- Temp-mail provider features use a provider's public API as intended, for
+  mailboxes you create for your own testing/privacy. Do not use generated
+  mailboxes to bypass another service's account, sign-in, paywall, or bot
+  controls. Credentials files (`saved_emails.txt`) are plaintext.
 - The authors are not responsible for how the software is used. You assume all
   risk and responsibility for the targets you choose.
 

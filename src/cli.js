@@ -5,6 +5,11 @@ import { pathToFileURL } from 'node:url';
 import { grab, discover, grabUrl } from './core/crawler.js';
 import { convertTarget, formatCatalog, inspectTarget } from './core/target.js';
 import { normalizeOptions } from './core/options.js';
+import { evidence } from './core/evidence.js';
+import {
+  DEFAULT_PROVIDER_BASE_URL, appendTempCredentials, fetchProviderDomains,
+  generateTempCredentials, grabTempInbox, waitForProviderMessages,
+} from './email/temp-mail.js';
 
 const HELP = `# GrabberAnything — grab web assets and normalize 3D models to GLB
 
@@ -14,6 +19,8 @@ Usage:
   ga grab-url <url> [options]   Download one asset URL (models become GLB)
   ga inspect <url-or-file>      Inspect GLB/glTF/OBJ/STL/PLY metadata
   ga convert <url-or-file> [-o out.glb]
+  ga temp-mail generate [--domain <csv>] [--provider <api-url>] [--save <file>]
+  ga temp-mail inbox [--address <a> --password <p>] [--create] [--watch-seconds <n>]
   ga formats                    List native and external format support
   ga doctor                     Check runtime and optional converters
   ga mcp                        Run the MCP stdio server
@@ -37,6 +44,14 @@ Options:
       --exclude <regex>         Exclude matching URLs (including the seed)
       --cdp-url <ws-url>        Capture JS/WebGL requests through Chrome DevTools Protocol
       --wait <ms>               CDP capture wait time (default: 5000)
+      --header <name: value>   Extra request header (repeatable; e.g. "Cookie: ..." for your own session)
+      --provider <api-url>      Temp-mail provider API base (default: https://api.mail.tm)
+      --domain <csv>            Domains for ga temp-mail generate / --create
+      --address <addr>          Temp mailbox address (ga temp-mail inbox)
+      --password <pwd>          Temp mailbox password (or env GRABBER_TEMP_PASSWORD)
+      --save <file>             Append generated credentials (temp-mail inbox --create default: saved_emails.txt)
+      --create                  Create the temp mailbox at the provider if missing
+      --watch-seconds <n>       Wait up to n seconds for mail before grabbing
       --timeout <ms>            Request timeout (default: 20000)
       --retries <n>             Retry count (default: 2)
       --dry-run                 List planned downloads
@@ -56,13 +71,17 @@ const VALUE_FLAGS = new Map(Object.entries({
   '-c': 'concurrency', '--concurrency': 'concurrency', '--max-pages': 'maxPages',
   '--max-depth': 'maxDepth', '--max-assets': 'maxAssets', '--max-bytes': 'maxBytes', '--max-text-bytes': 'maxTextBytes',
   '--timeout': 'timeout', '--retries': 'retries', '--include': 'include', '--exclude': 'exclude',
-  '--cdp-url': 'cdpUrl', '--wait': 'waitMs', '--converter': 'converter', '--user-agent': 'userAgent',
+  '--cdp-url': 'cdpUrl', '--wait': 'waitMs', '--converter': 'converter', '--user-agent': 'userAgent', '--header': '__headers',
+  '--domain': 'domain', '--provider': 'provider', '--address': 'address', '--password': 'password',
+  '--save': 'save', '--watch-seconds': 'watchSeconds', '--username-length': 'usernameLength',
+  '--password-length': 'passwordLength', '--max-messages': 'maxMessages',
 }));
 const BOOL_FLAGS = new Map(Object.entries({
   '--crawl-pages': 'crawlPages', '--same-domain': 'sameDomain', '--sitemap': 'sitemap',
   '--dry-run': 'dryRun', '--verbose': 'verbose', '-v': 'verbose', '--json': 'json',
   '--no-deep-css': 'deepCss', '--no-deep-js': 'deepJs', '--no-manifests': 'followManifests',
   '--no-resume': 'resume', '--no-keep-source': 'keepSource', '--no-robots': 'respectRobots',
+  '--create': 'create',
 }));
 
 function booleanFlagValue(flag, value) {
@@ -75,7 +94,7 @@ function booleanFlagValue(flag, value) {
 }
 
 function setValueOption(options, key, value) {
-  if ((key === 'include' || key === 'exclude') && options[key] !== undefined) {
+  if ((key === 'include' || key === 'exclude' || key === '__headers') && options[key] !== undefined) {
     options[key] = [...(Array.isArray(options[key]) ? options[key] : [options[key]]), value];
   } else options[key] = value;
 }
@@ -116,6 +135,16 @@ export function parseArgs(argv) {
   const splitList = (value) => (Array.isArray(value) ? value : [value]).flatMap((item) => String(item).split(',')).map((item) => item.trim()).filter(Boolean);
   if (options.include) options.include = splitList(options.include);
   if (options.exclude) options.exclude = splitList(options.exclude);
+  if (options.__headers) {
+    const headers = {};
+    for (const raw of options.__headers) {
+      const idx = String(raw).indexOf(':');
+      if (idx < 1) throw new Error(`Invalid --header (expected "Name: value"): ${raw}`);
+      headers[String(raw).slice(0, idx).trim()] = String(raw).slice(idx + 1).trim();
+    }
+    options.headers = { ...(options.headers || {}), ...headers };
+    delete options.__headers;
+  }
   if (options.waitMs != null) options.waitMs = Number(options.waitMs);
   return { command, options: { ...options, json }, positional };
 }
@@ -163,6 +192,78 @@ async function doctor(json = false) {
   print(result, json);
 }
 
+async function runTempMail(subcommand, options, json) {
+  const provider = options.provider || DEFAULT_PROVIDER_BASE_URL;
+  if (subcommand === 'generate') {
+    let domains = options.domain ? String(options.domain).split(',') : undefined;
+    if (!domains && options.provider) domains = await fetchProviderDomains(provider);
+    const credentials = generateTempCredentials({ domains, usernameLength: options.usernameLength, passwordLength: options.passwordLength });
+    const savePath = await appendTempCredentials(options.save || 'saved_emails.txt', credentials);
+    const result = evidence('temp-mail-generate', 'temp-mail', {
+      address: credentials.address,
+      password: credentials.password,
+      domain: credentials.domain,
+      savedTo: savePath,
+      note: 'Locally generated addresses cannot receive mail unless the domain/provider actually serves them; use "ga temp-mail inbox --create" for a real receiving mailbox.',
+    });
+    if (json) console.log(JSON.stringify(result, null, 2));
+    else {
+      console.log(`Email:    ${credentials.address}`);
+      console.log(`Password: ${credentials.password}`);
+      console.log(`Saved to: ${savePath} (plaintext — keep private)`);
+    }
+    return;
+  }
+  if (subcommand === 'inbox') {
+    let address = options.address;
+    let password = options.password || process.env.GRABBER_TEMP_PASSWORD;
+    let generated = false;
+    if (!address || !password) {
+      if (!options.create) throw new Error('temp-mail inbox requires --address and --password (or env GRABBER_TEMP_PASSWORD), or --create to generate a new mailbox');
+      if (address && !password) throw new Error('temp-mail inbox with --address also requires --password (or env GRABBER_TEMP_PASSWORD)');
+      let domains = options.domain ? String(options.domain).split(',') : undefined;
+      if (!domains) domains = await fetchProviderDomains(provider);
+      const credentials = generateTempCredentials({ domains, usernameLength: options.usernameLength, passwordLength: options.passwordLength });
+      address = credentials.address;
+      password = credentials.password;
+      generated = true;
+      const savePath = await appendTempCredentials(options.save || 'saved_emails.txt', credentials);
+      console.error(`Mailbox ${address} (credentials saved to ${savePath}; plaintext — keep private). Use --watch-seconds to wait for new mail.`);
+    }
+    const watchSeconds = Math.max(0, Number(options.watchSeconds) || 0);
+    if (watchSeconds > 0) {
+      console.error(`Waiting up to ${watchSeconds}s for mail at ${address} ...`);
+      await waitForProviderMessages({ baseUrl: provider, address, password, createIfMissing: !!options.create, timeoutMs: watchSeconds * 1000, intervalMs: 5000 });
+    }
+    const grabbed = await grabTempInbox({
+      baseUrl: provider, address, password,
+      outDir: options.outDir || './grabbed/temp-inbox',
+      createIfMissing: !!options.create, dryRun: !!options.dryRun,
+      maxMessages: options.maxMessages ? Number(options.maxMessages) : 50,
+    });
+    const result = evidence('temp-mail-inbox', address, {
+      provider, address, generated,
+      outDir: grabbed.outDir, manifestPath: grabbed.manifestPath,
+      messages: grabbed.messages, stats: grabbed.stats,
+    }, { limitations: grabbed.limitations, stats: grabbed.stats });
+    if (!grabbed.ok) {
+      result.ok = false;
+      result.error = { code: 'temp_inbox_failed', message: `${grabbed.limitations.length} limitation(s) while grabbing ${address}; see manifest` };
+    }
+    if (json) console.log(JSON.stringify(result, null, 2));
+    else {
+      for (const message of grabbed.messages) console.log(`downloaded     ${message.id} ${message.subject || '(no subject)'} -> ${message.path}`);
+      if (!grabbed.messages.length) console.log(`No messages found yet for ${address}${watchSeconds ? ` within ${watchSeconds}s` : ''}. The mailbox still exists at the provider while unexpired.`);
+      console.log(`\n${grabbed.stats.messages} message(s), ${grabbed.stats.attachments} attachment(s). Manifest: ${grabbed.manifestPath || 'not written (dry-run)'}`);
+      if (!grabbed.ok) console.error(result.error.message);
+    }
+    if (!grabbed.ok) process.exitCode = 1;
+    return;
+  }
+  if (!subcommand || subcommand === 'help' || subcommand === '--help') { console.log(HELP); return; }
+  throw new Error(`Unknown temp-mail subcommand ${subcommand} (use "generate" or "inbox")`);
+}
+
 export async function main(argv = process.argv.slice(2)) {
   let parsed;
   try { parsed = parseArgs(argv); }
@@ -179,6 +280,10 @@ export async function main(argv = process.argv.slice(2)) {
     }
     if (command === 'formats') { print(formatCatalog(), json); return; }
     if (command === 'doctor') { await doctor(json); return; }
+    if (command === 'temp-mail') {
+      await runTempMail(positional[0], normalizeOptions(options), json);
+      return;
+    }
     const target = positional[0];
     if (!target && !['grab', 'discover', 'grab-url', 'inspect', 'convert'].includes(command)) throw new Error(`Unknown command ${command}`);
     if (!target && command !== 'grab') throw new Error(`${command} requires a URL or file path`);

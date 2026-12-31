@@ -3,8 +3,12 @@ import { spawnSync } from 'node:child_process';
 import { grab, discover, grabUrl } from '../core/crawler.js';
 import { convertTarget, formatCatalog, inspectTarget } from '../core/target.js';
 import { compactJson, evidence, failure } from '../core/evidence.js';
+import {
+  DEFAULT_PROVIDER_BASE_URL, appendTempCredentials, generateTempCredentials,
+  grabTempInbox, waitForProviderMessages,
+} from '../email/temp-mail.js';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const PROTOCOL_VERSION = '2024-11-05';
 const MODERN_PROTOCOL_VERSION = '2026-07-28';
 const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
@@ -37,6 +41,7 @@ const optionProperties = {
   include: { type: 'array', items: { type: 'string' }, description: 'URL regular expressions to include for discovered assets; the seed page remains eligible' },
   exclude: { type: 'array', items: { type: 'string' }, description: 'URL regular expressions to exclude' },
   converter: { type: 'string', enum: ['auto', 'assimp', 'none'] },
+  headers: { type: 'object', additionalProperties: { type: 'string' }, description: 'Extra request headers, e.g. a Cookie header for a temp-inbox session the user already owns in their browser; values are never echoed in results' },
 };
 
 const targetOptionsSchema = {
@@ -109,6 +114,46 @@ export const TOOL_DEFINITIONS = Object.freeze([
     description: 'Check Node.js capabilities and whether Assimp, Blender, or fbx2gltf is available on PATH.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
+  {
+    name: 'generate_temp_address',
+    title: 'Generate a temporary email address and password locally',
+    description: 'Generate a random temp address + password (saved_emails.txt-compatible format). Local generation alone cannot receive mail unless the domain/provider serves it; use check_temp_inbox with a provider for reception. For the user\'s own testing/privacy mailboxes only — never to bypass another service\'s sign-in, paywall, or bot controls.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        domains: { type: 'array', items: { type: 'string' }, description: 'Candidate domains; defaults to example.com, testmail.com, temp.org (generate-only domains)' },
+        usernameLength: { type: 'integer', minimum: 1, maximum: 64 },
+        passwordLength: { type: 'integer', minimum: 1, maximum: 128 },
+        savePath: { type: 'string', description: 'Optional credentials file to append "address,password" to (plaintext)' },
+      },
+      additionalProperties: true,
+    },
+  },
+  {
+    name: 'check_temp_inbox',
+    title: 'Grab messages from a temp-mail provider inbox',
+    description: 'Use a provider\'s public API (mail.tm style; default https://api.mail.tm) to open a mailbox the user owns — creating it first only when options.create is true — optionally wait for mail, then save each message as .eml plus attachments with a manifest. Passwords/tokens are never returned. Use only for the user\'s own testing/privacy mailboxes, respecting provider terms; never to bypass another service\'s sign-in or bot controls.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        provider: { type: 'string', description: 'Provider API base URL; default https://api.mail.tm' },
+        address: { type: 'string', description: 'Mailbox address at the provider' },
+        password: { type: 'string', description: 'Mailbox password (never echoed in results)' },
+        options: {
+          type: 'object',
+          properties: {
+            ...optionProperties,
+            create: { type: 'boolean', description: 'Create the mailbox at the provider if it does not exist yet' },
+            watchSeconds: { type: 'integer', minimum: 0, description: 'Wait up to this many seconds for a first message before grabbing' },
+            maxMessages: { type: 'integer', minimum: 1 },
+          },
+          additionalProperties: true,
+        },
+      },
+      required: ['address', 'password'],
+      additionalProperties: true,
+    },
+  },
 ]);
 
 function mergedOptions(args) {
@@ -134,6 +179,46 @@ async function executeTool(name, args) {
       if (args.output) throw new Error('output must end in .glb');
     }
     return convertTarget(args.target, args.output, mergedOptions(args));
+  }
+  if (name === 'generate_temp_address') {
+    const credentials = generateTempCredentials({
+      domains: args.domains,
+      usernameLength: args.usernameLength,
+      passwordLength: args.passwordLength,
+    });
+    let savedTo = null;
+    if (args.savePath) savedTo = await appendTempCredentials(args.savePath, credentials);
+    return evidence('generate_temp_address', 'temp-mail', {
+      ...credentials,
+      savedTo,
+      note: 'Locally generated addresses cannot receive mail unless the domain/provider serves them; use check_temp_inbox with a provider base URL for reception.',
+    });
+  }
+  if (name === 'check_temp_inbox') {
+    const options = mergedOptions(args);
+    const provider = args.provider || DEFAULT_PROVIDER_BASE_URL;
+    const watchSeconds = Math.max(0, Number(options.watchSeconds) || 0);
+    if (watchSeconds > 0) {
+      await waitForProviderMessages({
+        baseUrl: provider, address: args.address, password: args.password,
+        createIfMissing: !!options.create, timeoutMs: watchSeconds * 1000,
+      });
+    }
+    const grabbed = await grabTempInbox({
+      baseUrl: provider, address: args.address, password: args.password,
+      outDir: options.outDir, createIfMissing: !!options.create, dryRun: !!options.dryRun,
+      maxMessages: options.maxMessages ? Number(options.maxMessages) : 50,
+    });
+    const result = evidence('check_temp_inbox', args.address, {
+      provider, address: args.address,
+      outDir: grabbed.outDir, manifestPath: grabbed.manifestPath,
+      messages: grabbed.messages, stats: grabbed.stats,
+    }, { limitations: grabbed.limitations, stats: grabbed.stats });
+    if (!grabbed.ok) {
+      result.ok = false;
+      result.error = { code: 'temp_inbox_failed', message: `${grabbed.limitations.length} limitation(s) while grabbing inbox; see manifest` };
+    }
+    return result;
   }
   if (name === 'list_formats') return evidence('list_formats', 'formats', formatCatalog());
   if (name === 'doctor') {
@@ -206,7 +291,7 @@ export async function handleMcpMessage(message, write = (line) => process.stdout
       : result;
     write(response(id, output));
   };
-  const instructions = 'Use grab_assets to archive authorized websites, discover_assets to plan, and inspect_model/convert_model for local or remote 3D files. Read limitations before treating a result as complete.';
+  const instructions = 'Use grab_assets to archive authorized websites, discover_assets to plan, inspect_model/convert_model for local or remote 3D files, and generate_temp_address/check_temp_inbox only for temp mailboxes the user owns via a provider public API. Read limitations before treating a result as complete.';
   try {
     if (method === 'server/discover' && isModern) {
       writeResult({

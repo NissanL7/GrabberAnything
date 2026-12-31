@@ -107,13 +107,27 @@ export function extractJsAssets(jsText, baseUrl, options = {}, records = new Map
     // the response and follows message/download URLs inside it. Sniffing at
     // download time still wins if the endpoint actually serves an .eml etc.
     const requestContext = REQUEST_CALL_RE.test(before)
-      || /(?:fetch\s*\(|axios[\w.]*\s*\(|\$\.(?:get|post|getjson|ajax)\s*\(|\.open\s*\()/i.test(before);
+      || /(?:fetch\s*\(|axios[\w.]*\s*\(|\$\.(?:get|post|getjson|ajax)\s*\(|\.open\s*\(|eventsource\s*\(|new\s+url\s*\()/i.test(before);
     const looksFetchApi = requestContext && INBOX_API_RE.test(value) && (value.startsWith('/') || value.includes('/'));
-    if (looksFetchApi && !ASSET_EXTENSION_RE.test(value)) {
+    // Endpoint constants (`const INBOX_API = "/api/inbox"`) carry no fetch
+    // call next to the string; an absolute path with an `api` segment in a
+    // script is still an endpoint worth polling. Sniffing on download keeps
+    // HTML UI routes from being mislabeled.
+    const looksApiPath = /^\/(?:[\w.%-]+\/)*api(?:\/|$)/i.test(value) && INBOX_API_RE.test(value);
+    if ((looksFetchApi || looksApiPath) && !ASSET_EXTENSION_RE.test(value)) {
       add(value, `js:${baseUrl}`, { keepUnknown: true, category: 'data', format: 'json' });
     } else if (looksAsset || looksModule || looksFetchApi) {
       add(value, `js:${baseUrl}`, { keepUnknown: true });
     }
+  }
+  // Endpoints assembled by concatenation: fetch("/api/" + "inbox").
+  const concatRe = /((?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')(?:\s*\+\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'))+)/g;
+  let concatMatch;
+  while ((concatMatch = concatRe.exec(text))) {
+    const joined = [...concatMatch[1].matchAll(/"([^"\n]*)"|'([^'\n]*)'/g)].map((part) => part[1] ?? part[2] ?? '').join('');
+    if (!joined || joined.includes('${')) continue;
+    if (ASSET_EXTENSION_RE.test(joined)) add(joined, `js:${baseUrl}`, { keepUnknown: true });
+    else if (INBOX_API_RE.test(joined) && joined.includes('/')) add(joined, `js:${baseUrl}`, { keepUnknown: true, category: 'data', format: 'json' });
   }
   // CSS url(...) strings occur in JS too, including shader/style loaders.
   extractCssAssets(text, baseUrl, options, records, pages);
@@ -198,7 +212,7 @@ function isResourceReference(value, key = '') {
   if (ASSET_EXTENSION_RE.test(value)) return true;
   // A JSON field such as osgjsUrl or textureUri can identify an extensionless
   // resource. Do not turn arbitrary names/descriptions into network requests.
-  if (!/url|uri|src|file|path|download|model|texture|image|archive|glb|gltf|osgjs|attach|eml|mail|message|inbox|raw|ics|vcf|calendar|contact/i.test(key)) return false;
+  if (!/url|uri|href|link|src|file|path|download|model|texture|image|archive|glb|gltf|osgjs|attach|eml|mail|message|inbox|raw|ics|vcf|calendar|contact/i.test(key)) return false;
   if (/\s/.test(value)) return false;
   return /^(?:https?:\/\/|\/|\.\/|\.\.\/)/i.test(value) || value.includes('/');
 }

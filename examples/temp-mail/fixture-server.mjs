@@ -1,8 +1,11 @@
 // Local fixture that mimics the structure of a disposable-inbox page such as
 // temp-mail.org: a static shell, an import map, a module script that polls a
-// JSON inbox endpoint, message HTML bodies, and `.eml` downloads. It exists
-// so the email/inbox grabbing flow can be tried offline. It is not affiliated
-// with temp-mail.org and contains no data from it.
+// JSON inbox endpoint, message HTML bodies, and `.eml` downloads. Like the
+// real thing, it requires a session: GET / sets a mailbox cookie and the API
+// plus message download return 401 without it — the flow GrabberAnything's
+// cookie jar now handles. It exists so the email/inbox grabbing flow can be
+// tried offline. It is not affiliated with temp-mail.org and contains no
+// data from it.
 //
 // Usage: node examples/temp-mail/fixture-server.mjs   (PORT env to override)
 import http from 'node:http';
@@ -67,11 +70,25 @@ const routes = {
   '/attachments/report.pdf': ['application/pdf', Buffer.from('%PDF-1.4 fixture report')],
 };
 
+function hasMailboxCookie(req) {
+  return /(?:^|;\s*)mailbox=fixture-session(?:;|$)/.test(req.headers.cookie || '');
+}
+
 const server = http.createServer((req, res) => {
+  const send = (status, type, body, extra = {}) => {
+    res.writeHead(status, { 'content-type': type, ...extra });
+    res.end(body);
+  };
+  if (req.url === '/') {
+    // Real temp-mail sites issue the mailbox session cookie on page load.
+    return send(200, 'text/html', PAGE, { 'set-cookie': 'mailbox=fixture-session; Path=/; HttpOnly' });
+  }
+  if (['/api/inbox', '/api/mail', '/mail/welcome.eml'].includes(req.url) && !hasMailboxCookie(req)) {
+    return send(401, 'application/json', JSON.stringify({ error: 'mailbox session required' }));
+  }
   const route = routes[req.url];
   if (!route) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'content-type': route[0] });
-  res.end(route[1]);
+  send(200, route[0], route[1]);
 });
 
 const port = Number(process.env.PORT || 8765);
