@@ -281,9 +281,9 @@ a `messages_truncated` limitation records the totals (`stats.providerTotalItems`
 successful but carries an `empty_result_ambiguous` entry in `unknowns`
 (mail may simply not have arrived yet). Use `--hide-password` with
 `ga temp-mail generate` (or `includePassword: false` on the MCP tool) to keep
-the generated password out of terminal/logged output; newly created
-credentials files are owner-only (`0600` on POSIX) — the plaintext format
-itself is unchanged, so treat the file as private.
+the generated password out of terminal/logged output; credentials files are kept owner-only (`0600` on POSIX: created that way
+and tightened on every append) — the plaintext format itself is unchanged,
+so treat the file as private.
 Use this for your own testing/privacy mailboxes — not to bypass another
 service's sign-in, paywall, or bot controls.
 

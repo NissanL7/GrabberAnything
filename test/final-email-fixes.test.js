@@ -275,3 +275,19 @@ test('E13: concatenated endpoints are reported at concat-prefix confidence', () 
   assert.equal(new URL(ep.url).pathname, '/api/items/');
   assert.ok(result.routes.some((r) => r.path === '/mail/' && r.confidence === 'concat-prefix'));
 });
+
+test('E06: appending tightens a pre-existing world-readable credentials file to 0600 (POSIX)', async (t) => {
+  if (process.platform === 'win32') { t.skip('POSIX only'); return; }
+  const { writeFile, chmod } = await import('node:fs/promises');
+  await withTempDir(async (dir) => {
+    const file = path.join(dir, 'saved_emails.txt');
+    await writeFile(file, 'old@mail.test,oldpw\n', 'utf8');
+    await chmod(file, 0o644);
+    assert.equal((await stat(file)).mode & 0o777, 0o644);
+    await appendTempCredentials(file, { address: 'new@mail.test', password: 'newpw' });
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    const text = await readFile(file, 'utf8');
+    assert.ok(text.includes('old@mail.test,oldpw'));
+    assert.ok(text.includes('new@mail.test,newpw'));
+  });
+});

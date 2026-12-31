@@ -99,7 +99,7 @@ test('grab ingests assets recorded in a HAR capture', async () => {
       const manifest = JSON.parse(await readFile(result.data.manifestPath, 'utf8'));
       assert.match(manifest.evidenceId, /^ga-ev-/);
       assert.equal(manifest.provenance.tool, 'grabberanything');
-      assert.equal(manifest.provenance.version, '0.5.2');
+      assert.equal(manifest.provenance.version, '0.5.3');
     });
   });
 });

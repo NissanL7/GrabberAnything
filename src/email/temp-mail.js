@@ -19,7 +19,7 @@
  *   (format compatibility); treat it like a private credentials file.
  */
 import { randomInt, createHash } from 'node:crypto';
-import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { classifyUrl, extensionOf } from '../formats/detect.js';
 import { relativeAssetPath, resolveInside } from '../core/paths.js';
@@ -88,8 +88,10 @@ function assertCsvSafe(field, label) {
 
 /**
  * Append to a `saved_emails.txt`-format credentials file (email,password per
- * line). New files are created owner-only (mode 0o600 on POSIX) because the
- * lines are plaintext passwords; existing files keep their permissions.
+ * line). The lines are plaintext passwords, so on POSIX the file is kept
+ * owner-only: new files are created mode 0o600, and pre-existing files are
+ * tightened to 0o600 on append (best effort — e.g. filesystems without
+ * POSIX modes simply skip the chmod).
  */
 export async function appendTempCredentials(filePath, { address, password }) {
   assertCsvSafe(address, 'address');
@@ -97,6 +99,9 @@ export async function appendTempCredentials(filePath, { address, password }) {
   const target = path.resolve(filePath || TEMP_CREDENTIALS_FILE);
   await mkdir(path.dirname(target), { recursive: true });
   await appendFile(target, `${address},${password}\n`, { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    try { await chmod(target, 0o600); } catch { /* best effort only */ }
+  }
   return target;
 }
 
