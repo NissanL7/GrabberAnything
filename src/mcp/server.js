@@ -5,13 +5,13 @@ import { convertTarget, formatCatalog, inspectTarget } from '../core/target.js';
 import { compactJson, evidence, failure } from '../core/evidence.js';
 import {
   DEFAULT_PROVIDER_BASE_URL, appendTempCredentials, generateTempCredentials,
-  grabTempInbox, waitForProviderMessages,
+  grabTempInbox,
 } from '../email/temp-mail.js';
 import { auditGrab } from '../analysis/report.js';
 import { analyzeJavaScriptTarget } from '../analysis/javascript.js';
 import { runInstallationChecks } from '../core/healthcheck.js';
 
-const VERSION = '0.5.0';
+const VERSION = '0.5.1';
 const PROTOCOL_VERSION = '2024-11-05';
 const MODERN_PROTOCOL_VERSION = '2026-07-28';
 const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
@@ -133,6 +133,7 @@ export const TOOL_DEFINITIONS = Object.freeze([
         usernameLength: { type: 'integer', minimum: 1, maximum: 64 },
         passwordLength: { type: 'integer', minimum: 1, maximum: 128 },
         savePath: { type: 'string', description: 'Optional credentials file to append "address,password" to (plaintext)' },
+        includePassword: { type: 'boolean', description: 'Set false to omit the password from the result (e.g. when the reply may be logged/shared); the password is still saved to savePath when given' },
       },
       additionalProperties: true,
     },
@@ -152,7 +153,8 @@ export const TOOL_DEFINITIONS = Object.freeze([
           properties: {
             ...optionProperties,
             create: { type: 'boolean', description: 'Create the mailbox at the provider if it does not exist yet' },
-            watchSeconds: { type: 'integer', minimum: 0, description: 'Wait up to this many seconds for a first message before grabbing' },
+            watchSeconds: { type: 'integer', minimum: 0, description: 'Wait up to this many seconds for a first message before grabbing; an empty result after waiting is reported as a watch_window_empty limitation' },
+            watchIntervalMs: { type: 'integer', minimum: 10, description: 'Polling interval while waiting (default 5000)' },
             maxMessages: { type: 'integer', minimum: 1 },
           },
           additionalProperties: true,
@@ -216,26 +218,26 @@ async function executeTool(name, args) {
     });
     let savedTo = null;
     if (args.savePath) savedTo = await appendTempCredentials(args.savePath, credentials);
+    const includePassword = args.includePassword !== false;
     return evidence('generate_temp_address', 'temp-mail', {
       ...credentials,
+      password: includePassword ? credentials.password : undefined,
       savedTo,
-      note: 'Locally generated addresses cannot receive mail unless the domain/provider serves them; use check_temp_inbox with a provider base URL for reception.',
+      note: includePassword
+        ? 'Locally generated addresses cannot receive mail unless the domain/provider serves them; use check_temp_inbox with a provider base URL for reception.'
+        : 'Password omitted by includePassword:false — retrieve it from the saved credentials file. Locally generated addresses cannot receive mail unless the domain/provider serves them; use check_temp_inbox with a provider base URL for reception.',
     });
   }
   if (name === 'check_temp_inbox') {
     const options = mergedOptions(args);
     const provider = args.provider || DEFAULT_PROVIDER_BASE_URL;
     const watchSeconds = Math.max(0, Number(options.watchSeconds) || 0);
-    if (watchSeconds > 0) {
-      await waitForProviderMessages({
-        baseUrl: provider, address: args.address, password: args.password,
-        createIfMissing: !!options.create, timeoutMs: watchSeconds * 1000,
-      });
-    }
     const grabbed = await grabTempInbox({
       baseUrl: provider, address: args.address, password: args.password,
       outDir: options.outDir, createIfMissing: !!options.create, dryRun: !!options.dryRun,
       maxMessages: options.maxMessages ? Number(options.maxMessages) : 50,
+      watchSeconds,
+      watchIntervalMs: options.watchIntervalMs ? Number(options.watchIntervalMs) : undefined,
     });
     const result = evidence('check_temp_inbox', args.address, {
       provider, address: args.address,

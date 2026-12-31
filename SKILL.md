@@ -60,7 +60,13 @@ reception, `check_temp_inbox` uses a provider's public API as intended
 (default `https://api.mail.tm`): with `options.create` it creates the mailbox
 at that provider, optionally waits for mail (`options.watchSeconds`), then
 saves raw `.eml` files plus attachments with a manifest; passwords/tokens are
-never returned. Use this only for the user's own testing/privacy mailboxes,
+never returned. Read the limitations before declaring an inbox empty: a watch
+window that expires with no mail yields `watch_window_empty`, and a provider
+total beyond the fetched pages yields `messages_truncated` with
+`stats.providerTotalItems`/`stats.truncated` — raise `maxMessages` for the
+rest. When the reply may be logged, pass `includePassword: false` to
+`generate_temp_address` so the password stays only in the saved file. Use
+this only for the user's own testing/privacy mailboxes,
 respect provider terms and rate limits, and never use a generated mailbox to
 bypass another service's sign-in, paywall, or bot controls (e.g. VRoid). Do
 not scrape or automate account creation on services that offer no such API.

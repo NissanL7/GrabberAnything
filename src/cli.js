@@ -8,7 +8,7 @@ import { normalizeOptions } from './core/options.js';
 import { evidence } from './core/evidence.js';
 import {
   DEFAULT_PROVIDER_BASE_URL, appendTempCredentials, fetchProviderDomains,
-  generateTempCredentials, grabTempInbox, waitForProviderMessages,
+  generateTempCredentials, grabTempInbox,
 } from './email/temp-mail.js';
 import { auditGrab } from './analysis/report.js';
 import { analyzeJavaScriptTarget } from './analysis/javascript.js';
@@ -57,6 +57,7 @@ Options:
       --domain <csv>            Domains for ga temp-mail generate / --create
       --address <addr>          Temp mailbox address (ga temp-mail inbox)
       --password <pwd>          Temp mailbox password (or env GRABBER_TEMP_PASSWORD)
+      --hide-password           Do not print the generated password (temp-mail generate)
       --save <file>             Append generated credentials (temp-mail inbox --create default: saved_emails.txt)
       --create                  Create the temp mailbox at the provider if missing
       --watch-seconds <n>       Wait up to n seconds for mail before grabbing
@@ -89,7 +90,7 @@ const BOOL_FLAGS = new Map(Object.entries({
   '--dry-run': 'dryRun', '--verbose': 'verbose', '-v': 'verbose', '--json': 'json',
   '--no-deep-css': 'deepCss', '--no-deep-js': 'deepJs', '--no-manifests': 'followManifests',
   '--no-resume': 'resume', '--no-keep-source': 'keepSource', '--no-robots': 'respectRobots',
-  '--create': 'create', '--no-verify-hashes': 'verifyHashes', '--no-mcp-probe': 'probeMcp',
+  '--create': 'create', '--no-verify-hashes': 'verifyHashes', '--no-mcp-probe': 'probeMcp', '--hide-password': 'hidePassword',
 }));
 
 function booleanFlagValue(flag, value) {
@@ -207,17 +208,20 @@ async function runTempMail(subcommand, options, json) {
     if (!domains && options.provider) domains = await fetchProviderDomains(provider);
     const credentials = generateTempCredentials({ domains, usernameLength: options.usernameLength, passwordLength: options.passwordLength });
     const savePath = await appendTempCredentials(options.save || 'saved_emails.txt', credentials);
+    const hidePassword = options.hidePassword === true;
     const result = evidence('temp-mail-generate', 'temp-mail', {
       address: credentials.address,
-      password: credentials.password,
+      password: hidePassword ? undefined : credentials.password,
       domain: credentials.domain,
       savedTo: savePath,
-      note: 'Locally generated addresses cannot receive mail unless the domain/provider actually serves them; use "ga temp-mail inbox --create" for a real receiving mailbox.',
+      note: hidePassword
+        ? 'Password hidden by --hide-password; it exists only in the saved credentials file. Locally generated addresses cannot receive mail unless the domain/provider actually serves them; use "ga temp-mail inbox --create" for a real receiving mailbox.'
+        : 'Locally generated addresses cannot receive mail unless the domain/provider actually serves them; use "ga temp-mail inbox --create" for a real receiving mailbox.',
     });
     if (json) console.log(JSON.stringify(result, null, 2));
     else {
       console.log(`Email:    ${credentials.address}`);
-      console.log(`Password: ${credentials.password}`);
+      console.log(`Password: ${hidePassword ? '******** (hidden — see saved file)' : credentials.password}`);
       console.log(`Saved to: ${savePath} (plaintext — keep private)`);
       console.error('Note: this address was generated locally — it cannot receive mail unless the domain MX routes to a mailbox you control. For a real receiving mailbox use its provider API: ga temp-mail inbox --create --provider <api-url>');
     }
@@ -242,13 +246,13 @@ async function runTempMail(subcommand, options, json) {
     const watchSeconds = Math.max(0, Number(options.watchSeconds) || 0);
     if (watchSeconds > 0) {
       console.error(`Waiting up to ${watchSeconds}s for mail at ${address} ...`);
-      await waitForProviderMessages({ baseUrl: provider, address, password, createIfMissing: !!options.create, timeoutMs: watchSeconds * 1000, intervalMs: 5000 });
     }
     const grabbed = await grabTempInbox({
       baseUrl: provider, address, password,
       outDir: options.outDir || './grabbed/temp-inbox',
       createIfMissing: !!options.create, dryRun: !!options.dryRun,
       maxMessages: options.maxMessages ? Number(options.maxMessages) : 50,
+      watchSeconds,
     });
     const result = evidence('temp-mail-inbox', address, {
       provider, address, generated,

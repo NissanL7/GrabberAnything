@@ -310,7 +310,8 @@ export class Grabber {
           error.code = 'har_too_large';
           throw error;
         }
-        const { entries, truncated } = extractHarEntries(await readFile(harFile, 'utf8'));
+        const { entries, total, truncated } = extractHarEntries(await readFile(harFile, 'utf8'));
+        this.harInfo = { entriesIngested: entries.length, totalEntries: total, truncated };
         if (truncated) this.addLimitation('har_truncated', 'HAR capture exceeded the entry cap; only the first entries were ingested');
         await this.ingestCapturedUrls(entries, 'har', target);
       } catch (error) {
@@ -589,6 +590,7 @@ export class Grabber {
       results: this.results.length,
       byStatus: counts,
       limitations: this.limitations.length,
+      ...(this.harInfo ? { har: this.harInfo } : {}),
     };
   }
 
