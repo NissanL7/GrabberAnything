@@ -20,7 +20,7 @@ Usage:
 
 Options:
   -o, --out <dir>               Output directory (default: ./grabbed)
-  -t, --types <list>            model,texture,image,audio,video,font,style,script,data,all
+  -t, --types <list>            model,texture,image,audio,video,font,style,script,data,document,archive,email,mail,message,all
   -c, --concurrency <n>         Parallel downloads (default: 8)
       --crawl-pages             Follow same-origin HTML links
       --max-pages <n>           Maximum crawled pages (default: 20)
@@ -131,9 +131,11 @@ function print(result, json = false) {
   }
   if (result.data?.assets) {
     for (const asset of result.data.assets) {
-      console.log(`${asset.status.padEnd(14)} ${asset.url}${asset.path ? ` -> ${asset.path}` : ''}${asset.error ? ` (${asset.error.message})` : ''}`);
+      // Download results carry a status; bare discovery records do not.
+      const label = asset.status || asset.category || 'discovered';
+      console.log(`${label.padEnd(14)} ${asset.url}${asset.path ? ` -> ${asset.path}` : ''}${asset.error ? ` (${asset.error.message})` : ''}`);
     }
-    console.log(`\n${result.data.stats.discovered} discovered; ${result.data.stats.results} processed. Manifest: ${result.data.manifestPath || 'not written'}`);
+    console.log(`\n${result.data.stats?.discovered ?? result.data.assets.length} discovered; ${result.data.stats?.results ?? result.data.assets.length} processed. Manifest: ${result.data.manifestPath || 'not written'}`);
   } else if (result.data?.outputPath) {
     console.log(`Wrote ${result.data.outputPath} (${result.data.bytes} bytes)`);
   } else {

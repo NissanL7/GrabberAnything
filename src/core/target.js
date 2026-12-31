@@ -7,6 +7,7 @@ import { evidence } from './evidence.js';
 import { inspectBuffer, convertModel, SUPPORTED_FORMATS } from '../formats/convert.js';
 import { classifyUrl } from '../formats/detect.js';
 import { isHttpUrl } from '../utils/url.js';
+import { CATEGORIES } from './paths.js';
 
 function isHttp(value) {
   return typeof value === 'string' && isHttpUrl(value);
@@ -133,6 +134,7 @@ export async function convertTarget(target, output, input = {}) {
 export function formatCatalog() {
   return {
     schema: 'grabberanything/formats/v1',
+    assetCategories: [...CATEGORIES],
     nativeGlb: SUPPORTED_FORMATS.nativeGlb,
     nativeConversion: SUPPORTED_FORMATS.nativeConversion,
     externalConversion: SUPPORTED_FORMATS.externalConversion,
@@ -143,6 +145,7 @@ export function formatCatalog() {
       'FBX, DAE, USD, BLEND, and other formats require a local Assimp or Blender converter.',
       'Detection does not imply that a proprietary format can be decoded.',
       '.binz/OSGJS is detection-only: archive the opaque bytes if authorized, but do not expect GLB conversion.',
+      'Email messages (.eml/.mbox/.msg/.emlx) are archived as the `email` asset category and are never converted to GLB; extensionless inbox API responses are sniffed, so an .eml payload served without a suffix still lands under email/.',
       'Remote glTF dependencies cannot use file: URLs; local conversion may use local dependencies.',
     ],
   };

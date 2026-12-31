@@ -2,9 +2,17 @@ import * as cheerio from 'cheerio';
 import { classifyUrl, extensionOf, isModelFormat, sniff } from '../formats/detect.js';
 import { normalizeUrl, parseSrcset } from '../utils/url.js';
 
-const ASSET_EXTENSION_RE = /\.(?:glb|gltf|obj|mtl|fbx|stl|ply|dae|collada|3ds|blend|usd|usda|usdc|usdz|vrm|x|md5mesh|md5anim|skp|ifc|step|stp|iges|igs|brep|binz?|png|jpe?g|webp|avif|gif|bmp|tiff?|svg|ico|jxl|hdr|exr|ktx2?|dds|basis|mp3|wav|ogg|oga|flac|aac|m4a|opus|mp4|webm|mov|mkv|avi|m4v|woff2?|ttf|otf|eot|css|js|mjs|cjs|pdf|docx?|xlsx?|pptx?|txt|md|json|xml|csv|ya?ml|zip|rar|7z|tar|gz|glsl|vert|frag|wgsl|hlsl)(?:[?#].*)?$/i;
+const ASSET_EXTENSION_RE = /\.(?:glb|gltf|obj|mtl|fbx|stl|ply|dae|collada|3ds|blend|usd|usda|usdc|usdz|vrm|x|md5mesh|md5anim|skp|ifc|step|stp|iges|igs|brep|binz?|png|jpe?g|webp|avif|gif|bmp|tiff?|svg|ico|jxl|hdr|exr|ktx2?|dds|basis|mp3|wav|ogg|oga|flac|aac|m4a|opus|mp4|webm|mov|mkv|avi|m4v|woff2?|ttf|otf|eot|css|js|mjs|cjs|pdf|docx?|xlsx?|pptx?|txt|md|json|xml|csv|ya?ml|zip|rar|7z|tar|gz|glsl|vert|frag|wgsl|hlsl|eml|mbox|msg|emlx|ics|vcf)(?:[?#].*)?$/i;
 const SCRIPT_EXTENSION_RE = /\.(?:js|mjs|cjs)(?:[?#].*)?$/i;
 const MODEL_PATH_RE = /(?:^|\/)(?:models?|assets?|textures?|environments?|shaders?)\//i;
+/**
+ * Path segments used by JS-driven inbox/mail applications (temp-mail style
+ * disposable-inbox pages poll JSON endpoints like `/api/inbox` and serve
+ * message downloads from `/mail/<id>.eml`). Matching is deliberately narrow:
+ * a whole segment must be one of these words, not a substring of prose.
+ */
+export const INBOX_API_RE = /(?:^|\/)(?:api|mailbox|inbox|messages?|emails?|attachments?|downloads?)(?:\/|$)/i;
+const REQUEST_CALL_RE = /(?:fetch\s*\(|axios(?:\.\w+)?\s*\(|\$\.(?:get|post|getJSON|ajax)\s*\(|\.open\s*\((?:[^()]|\([^()]*\))*,?\s*)$/;
 
 export function matchesTypes(category, types) {
   if (!types?.length) return true;
@@ -12,6 +20,7 @@ export function matchesTypes(category, types) {
   if (types.includes(category)) return true;
   if (category === 'texture' && types.includes('image')) return true;
   if (category === 'image' && types.includes('texture')) return true;
+  if (category === 'email' && types.some((t) => ['mail', 'message', 'messages', 'emails'].includes(t))) return true;
   return false;
 }
 
@@ -76,12 +85,35 @@ export function extractJsAssets(jsText, baseUrl, options = {}, records = new Map
   const add = makeAdder(baseUrl, options, records, pages);
   const text = String(jsText || '');
   for (const { value, index } of stringsInJs(text)) {
-    if (!value || value.includes('${') || /^(?:data|blob|javascript|mailto):/i.test(value)) continue;
+    if (!value || /^(?:data|blob|javascript|mailto):/i.test(value)) continue;
     const before = text.slice(Math.max(0, index - 100), index).toLowerCase();
+    if (value.includes('${')) {
+      // Template literals such as `/api/mail/${id}`: the collection prefix is
+      // still a real endpoint (typically the JSON inbox list), so retain it
+      // when it is path-like. Templates starting with a placeholder (unknown
+      // base) are skipped rather than guessed.
+      if (value.startsWith('${')) continue;
+      const prefix = value.slice(0, value.indexOf('${')).replace(/\/+$/, '');
+      if (prefix && (INBOX_API_RE.test(prefix) || ASSET_EXTENSION_RE.test(prefix)) && prefix.includes('/')) {
+        add(prefix, `js:${baseUrl}`, { keepUnknown: true, category: 'data', format: 'json' });
+      }
+      continue;
+    }
     const looksAsset = ASSET_EXTENSION_RE.test(value) || (MODEL_PATH_RE.test(value) && /\.(?:glb|gltf|obj|fbx|stl|ply|png|jpe?g|webp|hdr|exr|ktx2?)(?:[?#].*)?$/i.test(value));
     const looksModule = SCRIPT_EXTENSION_RE.test(value) && /(?:import|from|require\s*\(|fetch\s*\()/.test(before);
-    const looksFetch = /fetch\s*\($/.test(before) && (MODEL_PATH_RE.test(value) || ASSET_EXTENSION_RE.test(value));
-    if (looksAsset || looksModule || looksFetch) add(value, `js:${baseUrl}`, { keepUnknown: true });
+    // JS-driven inboxes poll JSON endpoints: fetch("/api/inbox"),
+    // axios.get(`/mail/${id}`) siblings, $.getJSON(...), XHR .open(...).
+    // Extensionless API paths are recorded as JSON data so the crawler parses
+    // the response and follows message/download URLs inside it. Sniffing at
+    // download time still wins if the endpoint actually serves an .eml etc.
+    const requestContext = REQUEST_CALL_RE.test(before)
+      || /(?:fetch\s*\(|axios[\w.]*\s*\(|\$\.(?:get|post|getjson|ajax)\s*\(|\.open\s*\()/i.test(before);
+    const looksFetchApi = requestContext && INBOX_API_RE.test(value) && (value.startsWith('/') || value.includes('/'));
+    if (looksFetchApi && !ASSET_EXTENSION_RE.test(value)) {
+      add(value, `js:${baseUrl}`, { keepUnknown: true, category: 'data', format: 'json' });
+    } else if (looksAsset || looksModule || looksFetchApi) {
+      add(value, `js:${baseUrl}`, { keepUnknown: true });
+    }
   }
   // CSS url(...) strings occur in JS too, including shader/style loaders.
   extractCssAssets(text, baseUrl, options, records, pages);
@@ -110,21 +142,45 @@ export function extractHtmlAssets(html, baseUrl, options = {}) {
   addAttrValues($, 'img, source, video, audio, track, embed, object, input, use, image, model-viewer, model, gltf, texture', ['src', 'data', 'poster', 'data-src', 'data-url', 'data-asset', 'data-model', 'data-glb', 'data-fbx', 'data-obj', 'data-stl', 'data-ply', 'data-hdr', 'data-environment', 'data-texture', 'srcset', 'data-srcset', 'imagesrcset'], add, source);
   addAttrValues($, 'script[src]', ['src'], add, source);
   addAttrValues($, 'link[href]', ['href', 'imagesrcset'], add, source, false);
-  addAttrValues($, 'a[href], area[href]', ['href'], (value, src) => {
+  $('a[href], area[href]').each((_, element) => {
+    const value = $(element).attr('href');
+    if (!value) return;
     const url = normalizeUrl(value, baseUrl);
     if (!url) return;
     const classified = classifyUrl(url);
-    if (classified.category !== 'other' || classified.format !== 'unknown') add(value, src);
-    else if (options.crawlPages === true && new URL(url).origin === (options.rootOrigin || new URL(baseUrl).origin)) add(value, src, { page: true, depth: 1 });
-  }, source);
+    const pathname = new URL(url).pathname;
+    // Inbox/message pages link to downloads with `<a download>` or a
+    // download/attachment/inbox-API path, sometimes without a file
+    // extension. Keep those as assets (format is sniffed on download);
+    // ordinary navigation links stay pages only.
+    const isDownloadLink = $(element).attr('download') !== undefined || INBOX_API_RE.test(pathname);
+    if (classified.category !== 'other' || classified.format !== 'unknown') add(value, source);
+    else if (isDownloadLink) {
+      const record = add(value, source, { keepUnknown: true });
+      if (record && INBOX_API_RE.test(pathname)) { record.category = 'data'; record.format = 'json'; }
+    } else if (options.crawlPages === true && new URL(url).origin === (options.rootOrigin || new URL(baseUrl).origin)) add(value, source, { page: true, depth: 1 });
+  });
   addAttrValues($, 'iframe[src], frame[src]', ['src'], (value, src) => {
     const url = normalizeUrl(value, baseUrl);
     if (options.crawlPages === true && url && new URL(url).origin === (options.rootOrigin || new URL(baseUrl).origin)) add(value, src, { page: true, depth: 1 });
   }, source);
-  addAttrValues($, '[data-src], [data-url], [data-asset], [data-model], [data-glb], [data-fbx], [data-obj], [data-stl], [data-ply]', ['data-src', 'data-url', 'data-asset', 'data-model', 'data-glb', 'data-fbx', 'data-obj', 'data-stl', 'data-ply'], add, source);
+  addAttrValues($, '[data-src], [data-url], [data-asset], [data-model], [data-glb], [data-fbx], [data-obj], [data-stl], [data-ply], [data-download], [data-attachment], [data-file]', ['data-src', 'data-url', 'data-asset', 'data-model', 'data-glb', 'data-fbx', 'data-obj', 'data-stl', 'data-ply', 'data-download', 'data-attachment', 'data-file'], add, source);
   $('style').each((_, element) => extractCssAssets($(element).html() || '', baseUrl, options, records, pages));
   $('[style]').each((_, element) => extractCssAssets($(element).attr('style') || '', baseUrl, options, records, pages));
   $('script:not([src])').each((_, element) => extractJsAssets($(element).html() || '', baseUrl, options, records, pages));
+  // Import maps point at module/image entry points the generic script[type]
+  // JSON collector misses (type="importmap" does not contain "json").
+  $('script[type="importmap"]').each((_, element) => {
+    try {
+      const visit = (value) => {
+        if (typeof value === 'string') {
+          if (/^(?:https?:\/\/|\/|\.\.?\/)/i.test(value) || value.includes('/')) add(value, source, { keepUnknown: true });
+        } else if (Array.isArray(value)) value.forEach(visit);
+        else if (value && typeof value === 'object') Object.values(value).forEach(visit);
+      };
+      visit(JSON.parse($(element).html() || ''));
+    } catch { /* a malformed import map is page content, not a grab failure */ }
+  });
   extractEmbeddedJsonAssets($, String(html || ''), baseUrl, options, records, pages);
   $('meta[content]').each((_, element) => {
     const key = ($(element).attr('property') || $(element).attr('name') || '').toLowerCase();
@@ -136,10 +192,13 @@ export function extractHtmlAssets(html, baseUrl, options = {}) {
 
 function isResourceReference(value, key = '') {
   if (typeof value !== 'string' || !value || /^(?:data|blob|javascript|mailto):/i.test(value)) return false;
+  // A bare `filename`/`name`/`title` value ("welcome.eml") is a label, not a
+  // resolvable URL; resolving it against the API base invents phantom paths.
+  if (/(?:^|_)name$|filename|title|subject|label/i.test(key) && !/^(?:https?:\/\/|\/|\.\.?\/)/i.test(value)) return false;
   if (ASSET_EXTENSION_RE.test(value)) return true;
   // A JSON field such as osgjsUrl or textureUri can identify an extensionless
   // resource. Do not turn arbitrary names/descriptions into network requests.
-  if (!/url|uri|src|file|path|download|model|texture|image|archive|glb|gltf|osgjs/i.test(key)) return false;
+  if (!/url|uri|src|file|path|download|model|texture|image|archive|glb|gltf|osgjs|attach|eml|mail|message|inbox|raw|ics|vcf|calendar|contact/i.test(key)) return false;
   if (/\s/.test(value)) return false;
   return /^(?:https?:\/\/|\/|\.\/|\.\.\/)/i.test(value) || value.includes('/');
 }
@@ -176,6 +235,14 @@ function extractManifestInto(text, baseUrl, format, options, records, pages, sou
     const visit = (value, key = '') => {
       if (typeof value === 'string') {
         if (isResourceReference(value, key)) add(value, source, { keepUnknown: true });
+        // Inbox APIs embed each message body as an HTML string field. Its
+        // <img>/<a> references (inline images, attachment links) are real
+        // assets, so run the normal HTML extraction over the body.
+        if (/html|body|content|message/i.test(key) && /<(?:img|a|link|script|source)[\s>]/i.test(value)) {
+          const extracted = extractHtmlAssets(value, baseUrl, options);
+          for (const asset of extracted.assets) add(asset.url, source, { keepUnknown: true });
+          for (const page of extracted.pages) { if (!pages.has(page.url)) pages.set(page.url, page); }
+        }
       } else if (Array.isArray(value)) {
         value.forEach((item) => visit(item, key));
       } else if (value && typeof value === 'object') {

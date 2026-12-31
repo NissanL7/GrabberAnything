@@ -12,7 +12,8 @@ server. Give it a website you are authorized to archive and it can:
 - optionally follow same-origin pages and capture JavaScript/WebGL network requests
   through a user-supplied Chrome DevTools Protocol endpoint;
 - download models, textures, HDRIs, audio, video, fonts, shaders, documents, data,
-  and archives;
+  archives, and email messages (`.eml`/`.mbox`/`.msg`), including following the
+  JSON endpoints a JavaScript-driven inbox polls;
 - preserve valid GLB files and convert glTF, OBJ, STL, and PLY models to GLB;
 - pack glTF `.bin` buffers and images into a self-contained GLB;
 - retain original files and return structured evidence when a format needs an
@@ -122,6 +123,7 @@ format, the page's delivery mechanism, and available local converters.
 | `.binz` / proprietary viewer containers | Identified and optionally archived as opaque `other` assets. They are never decoded or represented as GLB; results include `unsupported_model_format`. |
 | PNG/JPEG/WebP/AVIF/KTX/DDS/HDR/EXR and other textures | Downloaded as assets; GPU texture payloads are not decoded. |
 | Audio, video, fonts, shaders, documents, JSON/XML/CSV, archives | Downloaded with extension/MIME/content detection. |
+| `.eml`, `.mbox`, `.msg`, `.emlx` (category `email`; aliases `mail`/`message`) | Archived byte-for-byte and never labeled GLB. Extensionless downloads are sniffed from RFC 822/mbox headers or the `message/rfc822` MIME type, so an inbox “download message” endpoint still lands under `email/`. Links inside a message’s HTML part are followed during discovery. |
 
 If conversion is unavailable or a source is invalid, the downloader saves the
 original under a `source/` directory and marks the result `saved-source` with an
@@ -171,6 +173,47 @@ browser-level websocket is also attempted through flattened target sessions.
 CDP is opt-in and requires a browser you control. It does not bypass access
 controls, and runtime-generated GPU buffers without a network URL are outside
 its capture scope.
+
+## Email and disposable-inbox sites
+
+Disposable-inbox pages such as [temp-mail.org](https://temp-mail.org/en/) are
+JavaScript shells: the mailbox address and message list render client-side,
+the inbox is refreshed by polling a JSON endpoint, and each message downloads
+as an `.eml`. GrabberAnything can archive that shape from a mailbox you are
+authorized to use, without creating an address, logging in, or touching
+access controls:
+
+```bash
+# Plan first: shows the API endpoints, message downloads, and body assets
+ga discover https://your-authorized-inbox.test/ \
+  --types email,data,texture,document,script,style --json
+
+# Then download (mail/message are aliases for the email category)
+ga grab https://your-authorized-inbox.test/ \
+  --types email,data,texture,document \
+  --out ./grabbed/my-inbox
+```
+
+Discovery handles this pattern end to end:
+
+- import maps (`<script type="importmap">`) and module preloads are followed;
+- `fetch(...)`, `axios`, `$.getJSON`, and XHR calls to inbox-style endpoints
+  (`/api/inbox`, `/mail/${id}`, …) are recorded as JSON `data` assets, so the
+  crawler parses the response and follows `download_url` / attachment fields;
+- message HTML bodies embedded in that JSON are scanned for inline images and
+  attachment links, and links inside downloaded `.eml` HTML parts are too;
+- `<a download>` links and download/attachment/inbox-API paths are kept as assets
+  even without a file extension, and the payload is sniffed into `email/`
+  when it is really a message.
+
+If the mailbox only exists after JavaScript runs in a browser you control,
+use `--cdp-url` as described above; CDP captures of inbox API calls are
+followed the same way. Limits stay explicit: the tool never creates
+disposable addresses, signs up, solves challenges, or bypasses robots.txt,
+authentication, or expiry — endpoints that expire or refuse the fetch appear
+as limitations in the manifest, not empty successes. A runnable offline
+demonstration with a local fixture inbox is in
+[examples/temp-mail/](examples/temp-mail/README.md).
 
 ## Options
 
@@ -257,6 +300,10 @@ copying their code:
   — tool discovery and structured/error results.
 - [Chrome DevTools Protocol Network domain](https://chromedevtools.github.io/devtools-protocol/1-2/Network/)
   — request lifecycle events used by optional browser capture.
+- [temp-mail.org](https://temp-mail.org/en/) — the disposable-inbox page shape
+  (polled JSON inbox, per-message `.eml` downloads) behind the `email` asset
+  category and the [examples/temp-mail](examples/temp-mail/README.md) fixture.
+  Reference study only; no code or assets were copied from it.
 
 ## License
 

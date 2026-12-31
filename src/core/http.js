@@ -103,7 +103,7 @@ export class HttpClient {
   constructor(options) {
     this.options = options;
     this.headers = {
-      'User-Agent': options.userAgent || 'GrabberAnything/0.1',
+      'User-Agent': options.userAgent || 'GrabberAnything/0.2',
       ...options.headers,
     };
     this.robotsCache = new Map();
