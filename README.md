@@ -253,6 +253,13 @@ and open the inbox once, stop the capture, and export the session as HAR.
 Then either upload the `.har` file to your AI/tooling environment for
 `ga grab <url> --har <file.har>`, or run GrabberAnything on the phone itself
 via Termux (`pkg install nodejs-lts git`, clone the repo, `npm install`).
+One check before uploading (live-verified): if the exported HAR contains
+only `CONNECT` entries and no `GET`/`POST` requests with paths, HTTPS
+decryption was not active while recording — enable HTTPS capture in the app
+(install/trust its CA certificate), reopen the site, and export again; a
+usable HAR shows method+path rows in the recorder's own list while
+capturing. GrabberAnything reports this case explicitly as
+`har_connect_only` instead of an empty result.
 Treat HAR files as private: they can contain session cookies/headers —
 ingest, then delete if you wish. (A certificate you installed for capture
 can be removed from system settings afterwards.)
