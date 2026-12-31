@@ -7,8 +7,10 @@ import {
   DEFAULT_PROVIDER_BASE_URL, appendTempCredentials, generateTempCredentials,
   grabTempInbox, waitForProviderMessages,
 } from '../email/temp-mail.js';
+import { auditGrab } from '../analysis/report.js';
+import { analyzeJavaScriptTarget } from '../analysis/javascript.js';
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const PROTOCOL_VERSION = '2024-11-05';
 const MODERN_PROTOCOL_VERSION = '2026-07-28';
 const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
@@ -37,6 +39,7 @@ const optionProperties = {
   keepSource: { type: 'boolean' },
   respectRobots: { type: 'boolean' },
   cdpUrl: { type: 'string', description: 'Optional Chrome DevTools Protocol websocket URL' },
+  harPath: { type: 'string', description: 'Optional HAR 1.2 capture file exported from your own browser; its request URLs are ingested like CDP traffic' },
   waitMs: { type: 'integer', minimum: 0, maximum: 60000 },
   include: { type: 'array', items: { type: 'string' }, description: 'URL regular expressions to include for discovered assets; the seed page remains eligible' },
   exclude: { type: 'array', items: { type: 'string' }, description: 'URL regular expressions to exclude' },
@@ -154,6 +157,26 @@ export const TOOL_DEFINITIONS = Object.freeze([
       additionalProperties: true,
     },
   },
+  {
+    name: 'audit_grab',
+    title: 'Audit a saved grab against its manifest',
+    description: 'Verify a previous grab output directory (or its manifest.json) against what is on disk: SHA-256 integrity, missing files, path escapes, counts by status/category/format, discovered-but-not-selected assets, and explicit unknowns. Integrity contradictions are reported, never smoothed over.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Grab output directory or manifest.json path' },
+        verifyHashes: { type: 'boolean', description: 'Verify SHA-256 hashes (default true)' },
+      },
+      required: ['path'],
+      additionalProperties: true,
+    },
+  },
+  {
+    name: 'analyze_javascript',
+    title: 'Statically analyze a JavaScript file or URL',
+    description: 'Parse JavaScript as text WITHOUT executing it: report fetch/XHR/EventSource/WebSocket endpoints with inferred methods, client routes, import/require/dynamic-import specifiers, the sourceMappingURL pointer, and asset references, each with line numbers and confidence. Dynamically built URLs stay listed as unknowns.',
+    inputSchema: targetSchema('target'),
+  },
 ]);
 
 function mergedOptions(args) {
@@ -219,6 +242,15 @@ async function executeTool(name, args) {
       result.error = { code: 'temp_inbox_failed', message: `${grabbed.limitations.length} limitation(s) while grabbing inbox; see manifest` };
     }
     return result;
+  }
+  if (name === 'audit_grab') {
+    const report = await auditGrab(args.path, { verifyHashes: args.verifyHashes !== false });
+    const result = evidence('audit_grab', report.manifestPath, report, { limitations: report.limitations });
+    if (!report.ok) { result.ok = false; result.error = { code: 'audit_failed', message: 'Grab audit found integrity contradictions or a failed grab; see data.integrity and data.limitations' }; }
+    return result;
+  }
+  if (name === 'analyze_javascript') {
+    return evidence('analyze_javascript', args.target, await analyzeJavaScriptTarget(args.target, mergedOptions(args)));
   }
   if (name === 'list_formats') return evidence('list_formats', 'formats', formatCatalog());
   if (name === 'doctor') {

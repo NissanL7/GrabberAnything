@@ -46,6 +46,12 @@ ga inspect ./models/robot.glb
 
 # Convert a local file
 ga convert ./models/robot.obj -o ./models/robot.glb
+
+# Audit a previous grab against its manifest (hashes, missing files, coverage)
+ga report ./grabbed
+
+# Statically analyze a JS bundle without executing it
+ga analyze-js https://example.com/static/app.js
 ```
 
 The command is also available as `node src/cli.js` without linking the package.
@@ -101,6 +107,8 @@ metadata/`server/discover` flow, and exposes these tools:
 | `doctor` | Check runtime capabilities and optional converters. |
 | `generate_temp_address` | Generate a local temp address + password (`saved_emails.txt` format). |
 | `check_temp_inbox` | Poll a temp-mail provider API mailbox and save messages as `.eml` + attachments. |
+| `audit_grab` | Audit a saved grab against its manifest: SHA-256 verification, missing files, path escapes, coverage, and explicit unknowns. |
+| `analyze_javascript` | Statically analyze JS (never executed): endpoints with methods, routes, imports, and the source-map pointer, with line numbers and confidence. |
 
 Tool replies contain both text JSON and `structuredContent`. Errors use MCP's
 `isError` result convention. Read `limitations` and `warnings` before telling a
@@ -283,6 +291,7 @@ service's sign-in, paywall, or bot controls.
 | `--no-keep-source` | off | Do not retain converted source files |
 | `--no-robots` | off | Disable robots.txt enforcement (use only when authorized) |
 | `--cdp-url` / `--wait` | none / 5000 | Optional browser capture |
+| `--har <file.har>` | none | Ingest request URLs from a HAR 1.2 capture exported from your own browser (offline alternative to `--cdp-url`) |
 | `--header <name: value>` | none | Extra request header, repeatable (e.g. your own session `Cookie: ...`) |
 
 ## Output and evidence
@@ -295,7 +304,20 @@ A URL hash prevents collisions. `manifest.json` contains:
 - pages visited and coverage statistics;
 - conversion facts, warnings, and limitations;
 - a sanitized copy of the run options;
-- an `ok`/`error` status consistent with the evidence envelope.
+- an `ok`/`error` status consistent with the evidence envelope;
+- an `evidenceId` (stable content reference for the run's facts) and
+  `provenance` (tool version, Node version), following the evidence-record
+  pattern integrated from [morluto/rea](https://github.com/morluto/rea) (MIT;
+  see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+
+Verify any saved grab later with `ga report <grab-dir>` (or the
+`audit_grab` MCP tool): it re-reads `manifest.json`, checks every recorded
+file against disk (SHA-256 mismatches, missing files, and path escapes are
+reported as integrity contradictions), and separates discovered from
+selected, verified, unverified, and not-selected assets.
+`ga analyze-js <url-or-file>` (or `analyze_javascript`) statically inventories
+a JavaScript bundle — endpoints, routes, imports, source-map pointer —
+without ever executing it.
 
 Target fetch failures, failed downloads, and failed conversions are not reported
 as successful empty runs. Optional dependency and parse limitations remain
@@ -335,8 +357,15 @@ contacted. The main modules are:
 The implementation was informed by the patterns in these projects, not by
 copying their code:
 
-- [morluto/rea](https://github.com/morluto/rea) — structured evidence, explicit
-  coverage limits, CLI/MCP tool contracts, and static artifact inspection.
+- [morluto/rea](https://github.com/morluto/rea) (MIT) — structured evidence,
+  explicit coverage limits, CLI/MCP tool contracts, and static artifact
+  inspection. In v0.4.0 the following were integrated as original
+  implementations in GrabberAnything's idiom (rea's native-binary/Android
+  analyzers are out of scope here): stable `evidenceId` content references on
+  results and manifests, manifest-first `ga report` integrity auditing
+  (hashes, missing files, unknowns), static JavaScript analysis without
+  execution (`ga analyze-js`), and recorded-capture import (`--har`). See
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [R4V3NSH4D0W/assets_grabber](https://github.com/R4V3NSH4D0W/assets_grabber) —
   deep HTML/CSS/JS extraction, recursive crawling, concurrent downloads, resume,
   dry-run, and organized output.
