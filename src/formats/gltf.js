@@ -1,9 +1,9 @@
-import { makeGlb } from './glb.js';
+import { FormatError, makeGlb, toBuffer, validateGltfJson } from './glb.js';
 import { sniff } from './detect.js';
 
 function decodeDataUri(uri) {
   const match = /^data:([^;,]*)?((?:;[^,]*)?),(.*)$/s.exec(uri);
-  if (!match) throw new Error('Invalid data URI');
+  if (!match) throw new FormatError('invalid_data_uri', 'Invalid data URI');
   const mimeType = match[1] || 'text/plain';
   const metadata = match[2] || '';
   const payload = match[3];
@@ -22,7 +22,7 @@ function decodeDataUri(uri) {
 }
 
 function mimeForImage(response, uri) {
-  if (response.mimeType) return response.mimeType;
+  if (typeof response.mimeType === 'string' && response.mimeType.toLowerCase().startsWith('image/')) return response.mimeType;
   const contentType = String(response.contentType || '').split(';')[0].toLowerCase();
   if (contentType.startsWith('image/')) return contentType;
   const detected = sniff(response.buffer, uri, contentType);
@@ -32,12 +32,22 @@ function mimeForImage(response, uri) {
 }
 
 function resolveUri(uri, baseUrl) {
+  if (typeof uri !== 'string' || !uri) throw new FormatError('invalid_gltf_uri', 'glTF URI must be a non-empty string');
   if (uri.startsWith('data:')) return uri;
   try {
     return new URL(uri, baseUrl).href;
   } catch {
-    throw new Error(`Cannot resolve glTF URI ${uri}`);
+    throw new FormatError('invalid_gltf_uri', `Cannot resolve glTF URI ${uri}`);
   }
+}
+
+function dependencyError(error, message, uri) {
+  if (error instanceof FormatError && error.code === 'dependency_load_failed') return error;
+  return new FormatError(error.code || 'dependency_load_failed', message, {
+    uri,
+    cause: error.message,
+    ...(error.code ? { causeCode: error.code } : {}),
+  });
 }
 
 /**
@@ -45,17 +55,18 @@ function resolveUri(uri, baseUrl) {
  * self-contained GLB. BufferView offsets are rebased when buffers are joined.
  */
 export async function gltfToGlb(buffer, sourceUrl, context = {}) {
+  buffer = toBuffer(buffer, 'glTF');
   let json;
   try {
     json = JSON.parse(buffer.toString('utf8').replace(/^\uFEFF/, ''));
   } catch (error) {
-    throw new Error(`Invalid glTF JSON: ${error.message}`);
+    throw new FormatError('invalid_gltf_json', `Invalid glTF JSON: ${error.message}`);
   }
-  if (!json.asset || typeof json.asset.version !== 'string') throw new Error('glTF JSON has no asset.version');
+  validateGltfJson(json);
   const requiresLoader = [...(json.buffers || []), ...(json.images || [])]
     .some((item) => typeof item.uri === 'string' && !item.uri.startsWith('data:'));
   if (requiresLoader && typeof context.loadBuffer !== 'function') {
-    throw new Error('A buffer loader is required to pack external glTF dependencies');
+    throw new FormatError('loader_unavailable', 'A buffer loader is required to pack external glTF dependencies');
   }
   const limitations = [];
   const warnings = [];
@@ -66,15 +77,27 @@ export async function gltfToGlb(buffer, sourceUrl, context = {}) {
 
   async function load(uri) {
     const resolved = resolveUri(uri, sourceUrl);
+    const remoteSource = /^https?:\/\//i.test(String(sourceUrl || ''));
+    if (remoteSource && !resolved.startsWith('data:') && !/^https?:\/\//i.test(resolved)) {
+      throw new FormatError('dependency_scheme_blocked', `Remote glTF document cannot load ${resolved}`);
+    }
     if (cache.has(resolved)) return cache.get(resolved);
     let response;
     if (resolved.startsWith('data:')) {
       const decoded = decodeDataUri(resolved);
       response = { buffer: decoded.buffer, mimeType: decoded.mimeType, contentType: decoded.mimeType, url: resolved };
     } else {
-      response = await context.loadBuffer(resolved);
+      try {
+        response = await context.loadBuffer(resolved);
+      } catch (error) {
+        throw dependencyError(error, `Could not load glTF dependency ${resolved}: ${error.message}`, resolved);
+      }
       dependencies.push(resolved);
     }
+    if (!response || response.buffer == null) {
+      throw new FormatError('invalid_dependency_response', `glTF dependency ${resolved} returned no data`, { uri: resolved });
+    }
+    response = { ...response, buffer: Buffer.isBuffer(response.buffer) ? response.buffer : Buffer.from(response.buffer) };
     cache.set(resolved, response);
     return response;
   }
@@ -91,18 +114,18 @@ export async function gltfToGlb(buffer, sourceUrl, context = {}) {
     return start;
   }
 
-  const originalBuffers = Array.isArray(json.buffers) ? json.buffers : [];
+  const originalBuffers = json.buffers || [];
   const bufferOffsets = [];
   for (let i = 0; i < originalBuffers.length; i++) {
     const original = originalBuffers[i];
     if (typeof original.uri !== 'string') {
-      throw new Error(`glTF buffer ${i} has no URI; provide the external BIN data or use a GLB directly`);
+      throw new FormatError('gltf_buffer_uri_missing', `glTF buffer ${i} has no URI; provide the external BIN data or use a GLB directly`, { index: i });
     }
     let response;
     try {
       response = await load(original.uri);
     } catch (error) {
-      throw new Error(`Could not load glTF buffer ${i} (${original.uri}): ${error.message}`);
+      throw dependencyError(error, `Could not load glTF buffer ${i} (${original.uri}): ${error.message}`, original.uri);
     }
     if (Number.isFinite(original.byteLength) && original.byteLength !== response.buffer.length) {
       warnings.push({ code: 'buffer_length_mismatch', message: `Buffer ${i} declares ${original.byteLength} bytes but contains ${response.buffer.length}` });
@@ -110,23 +133,29 @@ export async function gltfToGlb(buffer, sourceUrl, context = {}) {
     bufferOffsets[i] = append(response.buffer);
   }
 
-  // Rebase every existing view onto the single GLB BIN chunk.
-  for (const view of json.bufferViews || []) {
-    const oldBuffer = Number.isInteger(view.buffer) ? view.buffer : 0;
-    if (!Number.isInteger(bufferOffsets[oldBuffer])) {
-      throw new Error(`bufferView refers to missing buffer ${oldBuffer}`);
+  // Rebase every existing view onto the single GLB BIN chunk. Each source
+  // buffer starts at a four-byte boundary, including when its length is not
+  // already aligned.
+  for (const [index, view] of (json.bufferViews || []).entries()) {
+    const oldBuffer = view.buffer === undefined ? 0 : view.buffer;
+    const oldOffset = view.byteOffset === undefined ? 0 : view.byteOffset;
+    if (!Number.isInteger(oldBuffer) || !Number.isInteger(bufferOffsets[oldBuffer])) {
+      throw new FormatError('invalid_buffer_view', `bufferView ${index} refers to missing buffer ${oldBuffer}`, { index });
+    }
+    if (!Number.isInteger(oldOffset) || oldOffset < 0) {
+      throw new FormatError('invalid_buffer_view', `bufferView ${index} has an invalid byteOffset`, { index });
     }
     view.buffer = 0;
-    view.byteOffset = (view.byteOffset || 0) + bufferOffsets[oldBuffer];
+    view.byteOffset = oldOffset + bufferOffsets[oldBuffer];
   }
 
-  for (const image of json.images || []) {
+  for (const [index, image] of (json.images || []).entries()) {
     if (typeof image.uri !== 'string') continue;
     let response;
     try {
       response = await load(image.uri);
     } catch (error) {
-      throw new Error(`Could not load glTF image (${image.uri}): ${error.message}`);
+      throw dependencyError(error, `Could not load glTF image ${index} (${image.uri}): ${error.message}`, image.uri);
     }
     const byteOffset = append(response.buffer);
     const viewIndex = (json.bufferViews ||= []).push({

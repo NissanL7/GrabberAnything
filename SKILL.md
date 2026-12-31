@@ -25,8 +25,9 @@ inspect a 3D file, or convert a model to GLB.
    “not found” from “not inspected.”
 3. Call `grab_assets` with the desired `types`, output directory, and crawl
    limits. Start with `dryRun: true` when the target or asset count is unknown.
-4. Inspect the returned manifest path and per-asset statuses. Report converted,
-   downloaded, skipped, failed, and saved-source results separately.
+4. Inspect the returned manifest path, top-level `ok`/`error`, and per-asset
+   statuses. Report converted, downloaded, skipped, failed, and saved-source
+   results separately; never treat `ok:false` as a complete successful grab.
 5. Use `inspect_model` on an output GLB to verify its chunks and scene facts.
    Use `convert_model` only when a specific source file needs conversion.
 6. If a model needs FBX/DAE/USD/BLEND conversion, call `doctor` and explain the

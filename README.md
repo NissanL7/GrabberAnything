@@ -110,7 +110,7 @@ format, the page's delivery mechanism, and available local converters.
 | Input | Behavior |
 | --- | --- |
 | `.glb` | Validates header/chunks and preserves the original bytes. |
-| `.gltf` | Fetches core buffer/image dependencies and packs them into GLB. |
+| `.gltf` | Fetches core buffer/image dependencies and packs them into GLB. Remote documents cannot use `file:` dependencies; local conversion may use local files. |
 | `.obj` | Builds indexed triangle geometry; handles common MTL `Kd`, `Ns`, `d`, and `map_Kd` materials. |
 | `.stl` | Handles ASCII and binary triangle meshes. |
 | `.ply` | Handles ASCII and binary little/big-endian polygon meshes with common vertex properties. |
@@ -119,9 +119,11 @@ format, the page's delivery mechanism, and available local converters.
 | PNG/JPEG/WebP/AVIF/KTX/DDS/HDR/EXR and other textures | Downloaded as assets; GPU texture payloads are not decoded. |
 | Audio, video, fonts, shaders, documents, JSON/XML/CSV, archives | Downloaded with extension/MIME/content detection. |
 
-If conversion is unavailable, the downloader saves the original under a
-`source/` directory and marks the result `saved-source` with an actionable error.
-It never silently labels an unconverted file as GLB.
+If conversion is unavailable or a source is invalid, the downloader saves the
+original under a `source/` directory and marks the result `saved-source` with an
+actionable error. It never silently labels an unconverted file as GLB. A failed
+target or selected asset makes the evidence envelope `ok:false` and gives CLI
+and MCP callers an error status; the manifest still retains partial results.
 
 Known limits are intentional and visible in results: ZIP/other archives are
 downloaded but not unpacked; PLY point clouds without faces are not converted;
@@ -174,8 +176,9 @@ its capture scope.
 | `--max-pages <n>` | 20 | Page crawl cap |
 | `--max-depth <n>` | 2 | Page crawl depth |
 | `--max-assets <n>` | 500 | Discovery cap |
-| `--max-bytes <n>` | 104857600 | Per-file byte cap |
-| `--same-domain` | off | Restrict discovery to the target origin |
+| `--max-bytes <n>` | 104857600 | Per-file byte cap; positive values are honored |
+| `--max-text-bytes <n>` | 8388608 | Parsed HTML/CSS/JS/manifest byte cap |
+| `--same-domain` | off | Restrict discovery, dependencies, and redirects to the target origin |
 | `--no-deep-css` / `--no-deep-js` | off | Disable nested text parsing |
 | `--no-manifests` | off | Disable glTF/JSON/XML manifest following |
 | `--sitemap` | off | Enqueue `/sitemap.xml` URLs |
@@ -195,7 +198,12 @@ A URL hash prevents collisions. `manifest.json` contains:
 - selected download results, output paths, sizes, and SHA-256 hashes;
 - pages visited and coverage statistics;
 - conversion facts, warnings, and limitations;
-- a sanitized copy of the run options.
+- a sanitized copy of the run options;
+- an `ok`/`error` status consistent with the evidence envelope.
+
+Target fetch failures, failed downloads, and failed conversions are not reported
+as successful empty runs. Optional dependency and parse limitations remain
+visible without discarding successful assets.
 
 The library API returns the same evidence envelope as MCP:
 

@@ -134,8 +134,11 @@ export function extractManifestAssets(text, baseUrl, format = 'json', options = 
   if (format === 'gltf' || format === 'json') {
     try { json = JSON.parse(text); } catch { /* handled as generic text below */ }
   }
-  if (json) {
-    for (const buffer of json.buffers || []) {
+  if (json && typeof json === 'object' && !Array.isArray(json)) {
+    const buffers = Array.isArray(json.buffers) ? json.buffers : [];
+    const images = Array.isArray(json.images) ? json.images : [];
+    for (const buffer of buffers) {
+      if (!buffer || typeof buffer !== 'object') continue;
       if (typeof buffer.uri === 'string' && !buffer.uri.startsWith('data:')) {
         const url = normalizeUrl(buffer.uri, baseUrl);
         if (url) {
@@ -144,7 +147,8 @@ export function extractManifestAssets(text, baseUrl, format = 'json', options = 
         }
       }
     }
-    for (const image of json.images || []) {
+    for (const image of images) {
+      if (!image || typeof image !== 'object') continue;
       if (typeof image.uri === 'string' && !image.uri.startsWith('data:')) {
         const record = add(image.uri, `manifest:${baseUrl}`, { role: 'gltf-image' });
         if (record) { record.category = 'texture'; }

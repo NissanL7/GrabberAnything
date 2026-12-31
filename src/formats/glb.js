@@ -11,8 +11,55 @@ export class FormatError extends Error {
   }
 }
 
+export function toBuffer(value, label = 'input') {
+  if (Buffer.isBuffer(value)) return value;
+  try {
+    return Buffer.from(value);
+  } catch (error) {
+    throw new FormatError('invalid_buffer', `${label} must be a Buffer, ArrayBuffer, typed array, or string`, { cause: error.message });
+  }
+}
+
+const OBJECT_ARRAY_FIELDS = [
+  'buffers', 'bufferViews', 'accessors', 'meshes', 'nodes', 'scenes', 'skins',
+  'animations', 'materials', 'textures', 'images', 'samplers', 'cameras',
+];
+const STRING_ARRAY_FIELDS = ['extensionsUsed', 'extensionsRequired'];
+
+/** Validate the structural invariants used by inspection and packing. */
+export function validateGltfJson(json) {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) {
+    throw new FormatError('invalid_gltf_json', 'glTF JSON root must be an object');
+  }
+  if (!json.asset || typeof json.asset !== 'object' || Array.isArray(json.asset) || typeof json.asset.version !== 'string') {
+    throw new FormatError('invalid_gltf_asset', 'glTF JSON has no asset.version');
+  }
+  for (const field of [...OBJECT_ARRAY_FIELDS, ...STRING_ARRAY_FIELDS]) {
+    const value = json[field];
+    if (value === undefined) continue;
+    if (!Array.isArray(value)) {
+      throw new FormatError('invalid_gltf_structure', `glTF ${field} must be an array`, { field });
+    }
+    if (OBJECT_ARRAY_FIELDS.includes(field)) {
+      for (const item of value) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          throw new FormatError('invalid_gltf_structure', `glTF ${field} entries must be objects`, { field });
+        }
+      }
+    } else if (value.some((item) => typeof item !== 'string')) {
+      throw new FormatError('invalid_gltf_structure', `glTF ${field} entries must be strings`, { field });
+    }
+  }
+  for (const [index, mesh] of (json.meshes || []).entries()) {
+    if (mesh.primitives !== undefined && !Array.isArray(mesh.primitives)) {
+      throw new FormatError('invalid_gltf_structure', `glTF mesh ${index} primitives must be an array`, { field: 'meshes', index });
+    }
+  }
+  return json;
+}
+
 export function parseGlb(buffer) {
-  if (!Buffer.isBuffer(buffer)) buffer = Buffer.from(buffer);
+  buffer = toBuffer(buffer, 'GLB');
   if (buffer.length < 12) throw new FormatError('truncated_glb', 'GLB header is cut off', { availableBytes: buffer.length, requiredBytes: 12 });
   if (buffer.readUInt32LE(0) !== GLB_MAGIC) throw new FormatError('bad_glb_magic', 'Missing glTF binary magic');
   const version = buffer.readUInt32LE(4);
@@ -23,7 +70,7 @@ export function parseGlb(buffer) {
   }
   const chunks = [];
   let offset = 12;
-  let json = null;
+  let json;
   let bin = null;
   while (offset < buffer.length) {
     if (offset + 8 > buffer.length) throw new FormatError('truncated_chunk_header', 'GLB chunk header is cut off', { offset });
@@ -44,16 +91,17 @@ export function parseGlb(buffer) {
       }
       chunk.json = json;
     } else if (type === BIN_CHUNK) {
+      if (bin) throw new FormatError('multiple_bin_chunks', 'GLB contains more than one BIN chunk', { offset: start });
       bin = data;
     }
     chunks.push(chunk);
     offset = end;
   }
-  if (!json) throw new FormatError('missing_json_chunk', 'GLB has no JSON chunk');
-  if (!json.asset || typeof json.asset.version !== 'string') throw new FormatError('invalid_gltf_asset', 'GLB JSON has no asset.version');
-  const meshCount = Array.isArray(json.meshes) ? json.meshes.length : 0;
-  const primitiveCount = (json.meshes || []).reduce((n, mesh) => n + (mesh.primitives?.length || 0), 0);
-  const imageCount = Array.isArray(json.images) ? json.images.length : 0;
+  if (json === undefined) throw new FormatError('missing_json_chunk', 'GLB has no JSON chunk');
+  validateGltfJson(json);
+  const meshCount = json.meshes?.length || 0;
+  const primitiveCount = (json.meshes || []).reduce((n, mesh) => n + (Array.isArray(mesh.primitives) ? mesh.primitives.length : 0), 0);
+  const imageCount = json.images?.length || 0;
   const embeddedImages = (json.images || []).filter((image) => Number.isInteger(image.bufferView)).length;
   return {
     format: 'glb',

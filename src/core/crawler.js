@@ -5,7 +5,7 @@ import { normalizeOptions } from './options.js';
 import { HttpClient, mapConcurrent } from './http.js';
 import { evidence, limitation } from './evidence.js';
 import { relativeAssetPath, resolveInside } from './paths.js';
-import { normalizeUrl } from '../utils/url.js';
+import { isHttpUrl, normalizeUrl } from '../utils/url.js';
 import { classifyUrl, extensionOf, isModelFormat, sniff } from '../formats/detect.js';
 import { convertModel } from '../formats/convert.js';
 import {
@@ -20,8 +20,9 @@ import { captureWithCdp } from '../discovery/cdp.js';
 
 const TEXT_PARSE_FORMATS = new Set(['css', 'js', 'gltf', 'json', 'mtl', 'xml', 'svg', 'dae', 'html', 'htm']);
 
-function errorInfo(error) {
-  return { code: error.code || (error.status ? `http_${error.status}` : 'request_failed'), message: error.message };
+function errorInfo(error, fallback = 'request_failed') {
+  const value = error || {};
+  return { code: value.code || (value.status ? `http_${value.status}` : fallback), message: value.message || String(value) };
 }
 
 async function exists(file) {
@@ -50,6 +51,8 @@ export class Grabber {
     this.warnings = [];
     this.targetUrl = null;
     this.rootOrigin = null;
+    this.targetError = null;
+    this.fetchErrors = new Map();
     this.pagesFetched = 0;
     this.limitNotified = new Set();
   }
@@ -65,7 +68,10 @@ export class Grabber {
     for (const item of records || []) {
       const url = normalizeUrl(item.url, parentUrl);
       if (!url) continue;
-      if (this.options.sameDomain && new URL(url).origin !== this.rootOrigin) continue;
+      if (this.options.sameDomain && new URL(url).origin !== this.rootOrigin) {
+        this.addLimitation('blocked_by_policy', `Cross-origin asset skipped by sameDomain: ${url}`, { url });
+        continue;
+      }
       const classified = classifyUrl(url);
       const force = item.force === true || item.role === 'gltf-buffer';
       if (!force && classified.category === 'other' && classified.format === 'unknown') continue;
@@ -139,12 +145,14 @@ export class Grabber {
     } catch (error) {
       this.textCache.set(url, null);
       if (this.textCache.size > 32) this.textCache.delete(this.textCache.keys().next().value);
-      this.addLimitation('text_fetch_failed', `Could not inspect ${url}: ${error.message}`, { url, ...errorInfo(error) });
+      const info = errorInfo(error);
+      this.fetchErrors.set(url, info);
+      this.addLimitation(info.code, `Could not inspect ${url}: ${info.message}`, { url, operation: 'text_fetch', cause: info.code });
       return null;
     }
   }
 
-  async processTextAsset(record) {
+  async processTextAssetUnsafe(record) {
     if (this.visitedText.has(record.url) || !TEXT_PARSE_FORMATS.has(record.format)) return;
     if (record.format === 'css' && !this.options.deepCss) return;
     if (record.format === 'js' && !this.options.deepJs) return;
@@ -180,11 +188,22 @@ export class Grabber {
     if (this.options.crawlPages) for (const page of pages) await this.enqueuePage(page.url, page.depth, page.source);
   }
 
+  async processTextAsset(record) {
+    try {
+      await this.processTextAssetUnsafe(record);
+    } catch (error) {
+      const info = errorInfo(error, 'text_parse_failed');
+      this.addLimitation('text_parse_failed', `Could not parse ${record.url}: ${info.message}`, { url: record.url, cause: info.code });
+    }
+  }
+
   async discover(targetUrl, extra = {}) {
     const target = normalizeUrl(targetUrl);
     if (!target) throw new Error(`Invalid HTTP(S) target URL: ${targetUrl}`);
     this.targetUrl = target;
     this.rootOrigin = new URL(target).origin;
+    this.targetError = null;
+    this.fetchErrors.clear();
     this.options.rootOrigin = this.rootOrigin;
     this.client.options = this.options;
     if (extra.cdpUrl) this.options.cdpUrl = extra.cdpUrl;
@@ -213,15 +232,31 @@ export class Grabber {
     while (this.pageQueue.length && this.pagesFetched < this.options.maxPages) {
       const page = this.pageQueue.shift();
       if (this.visitedPages.has(page.url)) continue;
-      if (!await this.client.isAllowed(page.url)) continue;
+      if (!await this.client.isAllowed(page.url)) {
+        if (page.url === target) this.targetError = { code: 'blocked_by_policy', message: `Target blocked by policy: ${page.url}`, url: page.url };
+        this.addLimitation('blocked_by_policy', `Page not fetched: ${page.url}`, { url: page.url });
+        continue;
+      }
       const response = await this.fetchText(page.url);
-      if (!response) continue;
+      if (!response) {
+        if (page.url === target) {
+          const info = this.fetchErrors.get(page.url) || { code: 'request_failed', message: `Could not fetch target ${page.url}` };
+          this.targetError = { ...info, url: page.url };
+        }
+        continue;
+      }
       this.visitedPages.add(page.url);
       this.pagesFetched++;
-      const extracted = extractHtmlAssets(response.text, page.url, this.options);
-      await this.ingest(extracted.assets, page.url, page.depth);
-      if (this.options.crawlPages && page.depth < this.options.maxDepth) {
-        for (const linked of extracted.pages) await this.enqueuePage(linked.url, page.depth + 1, linked.source);
+      try {
+        const extracted = extractHtmlAssets(response.text, page.url, this.options);
+        await this.ingest(extracted.assets, page.url, page.depth);
+        if (this.options.crawlPages && page.depth < this.options.maxDepth) {
+          for (const linked of extracted.pages) await this.enqueuePage(linked.url, page.depth + 1, linked.source);
+        }
+      } catch (error) {
+        const info = errorInfo(error, 'html_parse_failed');
+        this.addLimitation(info.code, `Could not parse ${page.url}: ${info.message}`, { url: page.url, operation: 'html_parse' });
+        if (page.url === target) this.targetError = { ...info, url: page.url };
       }
     }
 
@@ -229,6 +264,8 @@ export class Grabber {
     for (const record of this.assets.values()) await this.processTextAsset(record);
     this.warnings.push(...this.client.robotsWarnings);
     return {
+      ok: !this.targetError,
+      ...(this.targetError ? { error: this.targetError } : {}),
       targetUrl: target,
       assets: [...this.assets.values()],
       pages: [...this.visitedPages],
@@ -243,12 +280,30 @@ export class Grabber {
   }
 
   async loadBuffer(url) {
-    if (!await this.client.isAllowed(url)) throw new Error(`Dependency blocked by policy: ${url}`);
+    if (!isHttpUrl(url)) {
+      const error = new Error(`Dependency must use HTTP(S): ${url}`);
+      error.code = 'dependency_scheme_blocked';
+      throw error;
+    }
+    if (!await this.client.isAllowed(url)) {
+      const error = new Error(`Dependency blocked by policy: ${url}`);
+      error.code = 'dependency_blocked';
+      throw error;
+    }
     return this.client.getBuffer(url);
   }
 
   async loadText(url) {
-    if (!await this.client.isAllowed(url)) throw new Error(`Dependency blocked by policy: ${url}`);
+    if (!isHttpUrl(url)) {
+      const error = new Error(`Dependency must use HTTP(S): ${url}`);
+      error.code = 'dependency_scheme_blocked';
+      throw error;
+    }
+    if (!await this.client.isAllowed(url)) {
+      const error = new Error(`Dependency blocked by policy: ${url}`);
+      error.code = 'dependency_blocked';
+      throw error;
+    }
     return this.client.getText(url);
   }
 
@@ -316,8 +371,8 @@ export class Grabber {
           status: 'saved-source',
           path: sourceRelative,
           sourceBytes: response.buffer.length,
-          error: errorInfo(error),
-          limitations: [{ code: error.code || 'conversion_failed', message: error.message }],
+          error: errorInfo(error, 'conversion_failed'),
+          limitations: [{ code: error.code || 'conversion_failed', message: error.message || String(error) }],
         };
       }
     }
@@ -346,6 +401,12 @@ export class Grabber {
       if (result.ok) return result.value;
       return { url: selected[index].url, category: selected[index].category, status: 'failed', error: errorInfo(result.error) };
     });
+    for (const result of this.results) {
+      for (const item of result.limitations || []) {
+        this.addLimitation(item.code || 'asset_limitation', item.message || 'Asset limitation', { url: result.url, path: result.path });
+      }
+      for (const warning of result.warnings || []) this.warnings.push({ ...warning, url: result.url });
+    }
     await this.writeManifest();
     return this.results;
   }
@@ -354,16 +415,48 @@ export class Grabber {
     return {
       ...this.options,
       headers: undefined,
-      include: this.options.include.map(String),
-      exclude: this.options.exclude.map(String),
+      include: this.options.include.map((re) => re.source),
+      exclude: this.options.exclude.map((re) => re.source),
     };
+  }
+
+  operationStatus() {
+    if (this.targetError) return { ok: false, error: this.targetError };
+    const failed = this.results.filter((result) => result.status === 'failed' || result.status === 'saved-source');
+    if (failed.length) {
+      const first = failed[0];
+      return {
+        ok: false,
+        error: {
+          code: failed.length === 1 ? (first.error?.code || (first.status === 'saved-source' ? 'conversion_failed' : 'asset_download_failed')) : 'asset_download_failed',
+          message: `${failed.length} selected asset${failed.length === 1 ? '' : 's'} could not be completed`,
+          assets: failed.map((result) => ({ url: result.url, status: result.status, error: result.error })),
+        },
+      };
+    }
+    return { ok: true };
+  }
+
+  allWarnings() {
+    const seen = new Set();
+    const warnings = [];
+    for (const warning of [...this.warnings, ...this.client.robotsWarnings]) {
+      const key = `${warning.code || ''}:${warning.message || ''}:${warning.url || ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      warnings.push(warning);
+    }
+    return warnings;
   }
 
   async writeManifest() {
     const manifestPath = path.join(path.resolve(this.options.outDir), 'manifest.json');
+    const status = this.operationStatus();
     const manifest = {
       schema: 'grabberanything/manifest/v1',
       generatedAt: new Date().toISOString(),
+      ok: status.ok,
+      ...(status.error ? { error: status.error } : {}),
       targetUrl: this.targetUrl,
       options: this.safeOptions(),
       stats: this.stats(),
@@ -371,7 +464,7 @@ export class Grabber {
       discovered: [...this.assets.values()],
       pages: [...this.visitedPages],
       limitations: this.limitations,
-      warnings: [...this.warnings, ...this.client.robotsWarnings],
+      warnings: this.allWarnings(),
     };
     await writeAtomic(manifestPath, JSON.stringify(manifest, null, 2));
     this.manifestPath = manifestPath;
@@ -392,7 +485,8 @@ export class Grabber {
   }
 
   result(operation = 'grab_assets') {
-    return evidence(operation, this.targetUrl, {
+    const status = this.operationStatus();
+    const result = evidence(operation, this.targetUrl, {
       outputDir: path.resolve(this.options.outDir),
       manifestPath: this.manifestPath || null,
       assets: this.results,
@@ -400,9 +494,14 @@ export class Grabber {
       pages: [...this.visitedPages],
       stats: this.stats(),
       limitations: this.limitations,
-      warnings: [...this.warnings, ...this.client.robotsWarnings],
+      warnings: this.allWarnings(),
       options: this.safeOptions(),
-    }, { limitations: this.limitations, warnings: this.warnings, stats: this.stats() });
+    }, { limitations: this.limitations, warnings: this.allWarnings(), stats: this.stats() });
+    if (!status.ok) {
+      result.ok = false;
+      result.error = status.error;
+    }
+    return result;
   }
 
   async run(targetUrl) {
@@ -416,10 +515,13 @@ export class Grabber {
     if (!target) throw new Error(`Invalid HTTP(S) asset URL: ${url}`);
     this.targetUrl = target;
     this.rootOrigin = new URL(target).origin;
+    this.targetError = null;
+    this.fetchErrors.clear();
     this.options.rootOrigin = this.rootOrigin;
     this.client.options = this.options;
     const classified = classifyUrl(target);
     await this.ingest([{ url: target, category: classified.category, format: classified.format, source: 'direct', sourceUrl: target, force: true }], target, 0);
+    if (!this.assets.has(target)) this.targetError = { code: 'blocked_by_policy', message: `Target blocked by policy: ${target}`, url: target };
     await this.download();
     return this.result('grab_url');
   }
@@ -432,7 +534,12 @@ export async function grab(targetUrl, options = {}) {
 export async function discover(targetUrl, options = {}) {
   const grabber = new Grabber({ ...options, dryRun: true });
   const result = await grabber.discover(targetUrl);
-  return evidence('discover_assets', result.targetUrl, result, { limitations: result.limitations, warnings: result.warnings, stats: { discovered: result.assets.length, pagesFetched: result.pagesFetched } });
+  const envelope = evidence('discover_assets', result.targetUrl, result, { limitations: result.limitations, warnings: result.warnings, stats: { discovered: result.assets.length, pagesFetched: result.pagesFetched } });
+  if (!result.ok) {
+    envelope.ok = false;
+    envelope.error = result.error;
+  }
+  return envelope;
 }
 
 export async function grabUrl(url, options = {}) {

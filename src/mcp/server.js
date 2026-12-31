@@ -21,7 +21,8 @@ const optionProperties = {
   maxPages: { type: 'integer', minimum: 1 },
   maxDepth: { type: 'integer', minimum: 0 },
   maxAssets: { type: 'integer', minimum: 1 },
-  maxBytes: { type: 'integer', minimum: 1024, description: 'Maximum bytes per downloaded file' },
+  maxBytes: { type: 'integer', minimum: 1, description: 'Maximum bytes per downloaded file' },
+  maxTextBytes: { type: 'integer', minimum: 1, description: 'Maximum bytes for parsed text documents' },
   sameDomain: { type: 'boolean' },
   deepCss: { type: 'boolean' },
   deepJs: { type: 'boolean' },
@@ -111,7 +112,12 @@ export const TOOL_DEFINITIONS = Object.freeze([
 ]);
 
 function mergedOptions(args) {
-  const options = { ...(args.options && typeof args.options === 'object' ? args.options : {}) };
+  if (args.options !== undefined && (!args.options || typeof args.options !== 'object' || Array.isArray(args.options))) {
+    const error = new Error('options must be an object');
+    error.code = 'invalid_option';
+    throw error;
+  }
+  const options = { ...(args.options || {}) };
   for (const key of Object.keys(optionProperties)) {
     if (args[key] !== undefined) options[key] = args[key];
   }
@@ -159,10 +165,37 @@ export async function handleMcpMessage(message, write = (line) => process.stdout
   let parsed;
   try { parsed = typeof message === 'string' ? JSON.parse(message) : message; }
   catch { write(rpcError(null, -32700, 'Parse error')); return; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.jsonrpc !== '2.0') {
+    write(rpcError(null, -32600, 'Invalid Request'));
+    return;
+  }
   const { id, method, params } = parsed;
-  if (method?.startsWith('notifications/')) return;
-  const requestedModernVersion = params?._meta?.[VERSION_META];
-  const isModern = Boolean(requestedModernVersion);
+  const validId = id === null || typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
+  if (typeof method !== 'string' || !method) {
+    write(rpcError(validId ? id : null, -32600, 'Invalid Request'));
+    return;
+  }
+  // Notifications have no id and must not receive a JSON-RPC response.
+  if (method.startsWith('notifications/')) return;
+  if (!validId) {
+    write(rpcError(null, -32600, 'Invalid Request'));
+    return;
+  }
+  if (params !== undefined && (!params || typeof params !== 'object' || Array.isArray(params))) {
+    write(rpcError(id, -32602, 'Invalid params', { reason: 'params must be an object' }));
+    return;
+  }
+  const meta = params?._meta;
+  if (meta != null && (typeof meta !== 'object' || Array.isArray(meta))) {
+    write(rpcError(id, -32602, 'Invalid params', { reason: '_meta must be an object' }));
+    return;
+  }
+  const requestedModernVersion = meta?.[VERSION_META];
+  if (requestedModernVersion != null && typeof requestedModernVersion !== 'string') {
+    write(rpcError(id, -32602, 'Invalid params', { reason: 'protocolVersion metadata must be a string' }));
+    return;
+  }
+  const isModern = requestedModernVersion !== undefined;
   if (isModern && !SUPPORTED_VERSIONS.includes(requestedModernVersion)) {
     write(rpcError(id, -32022, 'Unsupported protocol version', { supported: SUPPORTED_VERSIONS, requested: requestedModernVersion }));
     return;
@@ -204,7 +237,11 @@ export async function handleMcpMessage(message, write = (line) => process.stdout
       });
     } else if (method === 'tools/call') {
       const name = params?.name;
-      const args = params?.arguments || {};
+      const args = params?.arguments === undefined ? {} : params.arguments;
+      if (typeof name !== 'string' || !args || typeof args !== 'object' || Array.isArray(args)) {
+        write(rpcError(id, -32602, 'Invalid params', { reason: 'tools/call requires a tool name and object arguments' }));
+        return;
+      }
       if (!TOOL_DEFINITIONS.some((tool) => tool.name === name)) {
         writeResult({ content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true });
         return;

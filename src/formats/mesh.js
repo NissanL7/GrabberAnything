@@ -1,4 +1,4 @@
-import { makeGlb } from './glb.js';
+import { FormatError, makeGlb } from './glb.js';
 
 const ATTRIBUTE_TYPES = {
   POSITION: { type: 'VEC3', components: 3 },
@@ -10,9 +10,15 @@ const ATTRIBUTE_TYPES = {
 };
 
 function asFloatArray(value, components) {
-  if (value instanceof Float32Array) return value;
-  if (Array.isArray(value) || ArrayBuffer.isView(value)) return Float32Array.from(value);
-  throw new TypeError(`Expected a numeric ${components}-component attribute`);
+  let values;
+  if (value instanceof Float32Array) values = value;
+  else if (Array.isArray(value) || ArrayBuffer.isView(value)) values = Float32Array.from(value);
+  else throw new FormatError('invalid_mesh', `Expected a numeric ${components}-component attribute`);
+  if (!values.length) throw new FormatError('invalid_mesh', `${components}-component attribute must not be empty`);
+  for (const component of values) {
+    if (!Number.isFinite(component)) throw new FormatError('invalid_mesh', 'Mesh attributes must contain only finite numbers');
+  }
+  return values;
 }
 
 function bounds(values, components) {
@@ -34,7 +40,7 @@ function bounds(values, components) {
  * indices, and an optional material index. Images are embedded as bufferViews.
  */
 export function buildMeshGlb({ name = 'GrabberAnything mesh', primitives, materials = [], images = [] }) {
-  if (!Array.isArray(primitives) || primitives.length === 0) throw new Error('No triangle primitives to convert');
+  if (!Array.isArray(primitives) || primitives.length === 0) throw new FormatError('invalid_mesh', 'No triangle primitives to convert');
   const chunks = [];
   const bufferViews = [];
   const accessors = [];
@@ -81,14 +87,23 @@ export function buildMeshGlb({ name = 'GrabberAnything mesh', primitives, materi
     const positionCount = accessors[attributes.POSITION].count;
     let indices;
     if (primitive.indices && primitive.indices.length) {
+      if (!Array.isArray(primitive.indices) && !ArrayBuffer.isView(primitive.indices)) {
+        throw new FormatError('invalid_mesh', 'Triangle indices must be an array');
+      }
       let max = 0;
-      for (const index of primitive.indices) if (index > max) max = index;
+      for (const index of primitive.indices) {
+        if (!Number.isInteger(index) || index < 0 || index >= positionCount) {
+          throw new FormatError('invalid_mesh', `Triangle index ${index} is outside the POSITION attribute`);
+        }
+        if (index > max) max = index;
+      }
       const IndexArray = max <= 65535 ? Uint16Array : Uint32Array;
       indices = IndexArray.from(primitive.indices);
     } else {
       const IndexArray = positionCount <= 65536 ? Uint16Array : Uint32Array;
       indices = IndexArray.from({ length: positionCount }, (_, i) => i);
     }
+    if (indices.length % 3 !== 0) throw new FormatError('invalid_mesh', 'Triangle index count must be divisible by three');
     const indexView = addView(indices, 34963);
     const indexAccessor = {
       bufferView: indexView,

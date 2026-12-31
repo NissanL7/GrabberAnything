@@ -1,15 +1,18 @@
 import { buildMeshGlb, trianglePrimitive } from './mesh.js';
 import { sniff } from './detect.js';
+import { FormatError, toBuffer } from './glb.js';
 
 function resolveIndex(raw, length) {
-  const value = Number.parseInt(raw, 10);
-  if (!Number.isFinite(value) || value === 0) return -1;
+  if (raw == null || !/^[+-]?\d+$/.test(String(raw))) return -1;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value === 0) return -1;
   const index = value > 0 ? value - 1 : length + value;
   return index >= 0 && index < length ? index : -1;
 }
 
 function parseFaceToken(token, positions, normals, uvs) {
   const parts = token.split('/');
+  if (parts.length > 3) return null;
   const p = resolveIndex(parts[0], positions.length);
   if (p < 0) return null;
   const t = parts[1] ? resolveIndex(parts[1], uvs.length) : -1;
@@ -22,6 +25,7 @@ function parseFaceToken(token, positions, normals, uvs) {
 }
 
 export function parseObj(text) {
+  if (typeof text !== 'string') throw new FormatError('invalid_obj', 'OBJ input must be text');
   const positions = [];
   const normals = [];
   const uvs = [];
@@ -34,15 +38,21 @@ export function parseObj(text) {
     if (!line) continue;
     const parts = line.split(/\s+/);
     const keyword = parts.shift();
-    if (keyword === 'v' && parts.length >= 3) {
-      positions.push(parts.slice(0, 3).map(Number));
-    } else if (keyword === 'vn' && parts.length >= 3) {
-      normals.push(parts.slice(0, 3).map(Number));
-    } else if (keyword === 'vt' && parts.length >= 1) {
-      uvs.push([Number(parts[0]) || 0, Number(parts[1]) || 0]);
-    } else if (keyword === 'f' && parts.length >= 3) {
-      const corners = parts.map((token) => parseFaceToken(token, positions, normals, uvs)).filter(Boolean);
-      if (corners.length >= 3) faces.push({ material, corners });
+    if (keyword === 'v' || keyword === 'vn') {
+      if (parts.length < 3) throw new FormatError('invalid_obj', `OBJ ${keyword} requires three coordinates`);
+      const values = parts.slice(0, 3).map(Number);
+      if (!values.every(Number.isFinite)) throw new FormatError('invalid_obj', `OBJ ${keyword} contains non-finite coordinates`);
+      (keyword === 'v' ? positions : normals).push(values);
+    } else if (keyword === 'vt') {
+      if (!parts.length) throw new FormatError('invalid_obj', 'OBJ vt requires a coordinate');
+      const values = [Number(parts[0]), parts.length > 1 ? Number(parts[1]) : 0];
+      if (!values.every(Number.isFinite)) throw new FormatError('invalid_obj', 'OBJ vt contains non-finite coordinates');
+      uvs.push(values);
+    } else if (keyword === 'f') {
+      if (parts.length < 3) throw new FormatError('invalid_obj', 'OBJ face requires at least three corners');
+      const corners = parts.map((token) => parseFaceToken(token, positions, normals, uvs));
+      if (corners.some((corner) => !corner)) throw new FormatError('invalid_obj', 'OBJ face contains an invalid vertex reference');
+      faces.push({ material, corners });
     } else if ((keyword === 'usemtl' || keyword === 'newmtl') && parts.length) {
       if (keyword === 'usemtl') material = parts.join(' ');
     } else if (keyword === 'mtllib' && parts.length) {
@@ -55,6 +65,7 @@ export function parseObj(text) {
 }
 
 export function parseMtl(text) {
+  if (typeof text !== 'string') throw new FormatError('invalid_mtl', 'MTL input must be text');
   const materials = new Map();
   let current = null;
   for (const rawLine of text.split(/\r?\n/)) {
@@ -68,14 +79,21 @@ export function parseMtl(text) {
       materials.set(name, current);
     } else if (!current) {
       continue;
-    } else if (keyword === 'Kd' && parts.length >= 3) {
-      current.baseColorFactor = [...parts.slice(0, 3).map(Number), current.baseColorFactor[3]];
-    } else if (keyword === 'Ns' && parts.length) {
+    } else if (keyword === 'Kd') {
+      if (parts.length < 3) throw new FormatError('invalid_mtl', 'MTL Kd requires three color components');
+      const values = parts.slice(0, 3).map(Number);
+      if (!values.every(Number.isFinite)) throw new FormatError('invalid_mtl', 'MTL Kd contains non-finite color components');
+      current.baseColorFactor = [...values, current.baseColorFactor[3]];
+    } else if (keyword === 'Ns') {
+      if (!parts.length) throw new FormatError('invalid_mtl', 'MTL Ns requires a value');
       const shininess = Number(parts[0]);
-      if (Number.isFinite(shininess)) current.roughnessFactor = Math.max(0.05, Math.min(1, 1 - shininess / 1000));
-    } else if ((keyword === 'd' || keyword === 'Tr') && parts.length) {
+      if (!Number.isFinite(shininess)) throw new FormatError('invalid_mtl', 'MTL Ns contains a non-finite value');
+      current.roughnessFactor = Math.max(0.05, Math.min(1, 1 - shininess / 1000));
+    } else if (keyword === 'd' || keyword === 'Tr') {
+      if (!parts.length) throw new FormatError('invalid_mtl', `MTL ${keyword} requires a value`);
       const value = Number(parts[0]);
-      if (Number.isFinite(value)) current.baseColorFactor[3] = keyword === 'Tr' ? 1 - value : value;
+      if (!Number.isFinite(value)) throw new FormatError('invalid_mtl', `MTL ${keyword} contains a non-finite value`);
+      current.baseColorFactor[3] = keyword === 'Tr' ? 1 - value : value;
     } else if (keyword === 'map_Kd' && parts.length) {
       // Texture options precede the filename; the final token is the path.
       current.mapPath = parts[parts.length - 1];
@@ -103,9 +121,10 @@ function imageMime(response, url) {
 
 /** Convert Wavefront OBJ, including MTL colors and embedded base-color textures. */
 export async function convertObj(buffer, sourceUrl, context = {}) {
+  buffer = toBuffer(buffer, 'OBJ');
   const text = buffer.toString('utf8').replace(/^\uFEFF/, '');
   const parsed = parseObj(text);
-  if (!parsed.faces.length) throw new Error('OBJ contains no valid faces');
+  if (!parsed.faces.length) throw new FormatError('invalid_obj', 'OBJ contains no valid faces');
   const limitations = [];
   const materialDefinitions = new Map();
   const textureCache = new Map();

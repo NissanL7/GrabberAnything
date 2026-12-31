@@ -1,4 +1,4 @@
-import { parseGlb, inspectGlb, FormatError } from './glb.js';
+import { parseGlb, inspectGlb, FormatError, toBuffer, validateGltfJson } from './glb.js';
 import { sniff, isModelFormat } from './detect.js';
 import { gltfToGlb } from './gltf.js';
 import { convertObj, parseObj } from './obj.js';
@@ -6,9 +6,15 @@ import { convertStl, parseStl } from './stl.js';
 import { convertPly, parsePly } from './ply.js';
 import { convertExternal } from './external.js';
 
-export async function convertModel(buffer, sourceUrl, options = {}) {
+async function convertModelUnsafe(buffer, sourceUrl, options = {}) {
+  buffer = toBuffer(buffer, 'Model');
   const detected = sniff(buffer, sourceUrl, options.contentType || '');
-  const format = options.format || detected.format;
+  // Binary magic and content detection must win over a misleading suffix (for
+  // example, a GLB served as .obj). An explicit format is only a fallback when
+  // the bytes do not provide a stronger signal.
+  const format = ['magic', 'content', 'mime'].includes(detected.confidence) && detected.format !== 'unknown'
+    ? detected.format
+    : (options.format || detected.format);
   if (format === 'glb') {
     const inspected = inspectGlb(buffer);
     return { glb: buffer, format: 'glb', alreadyGlb: true, facts: inspected.facts, limitations: [], warnings: [] };
@@ -36,14 +42,31 @@ export async function convertModel(buffer, sourceUrl, options = {}) {
   throw new FormatError('not_a_model', `Detected ${format || 'unknown'} rather than a supported 3D model`, { detected });
 }
 
+export async function convertModel(buffer, sourceUrl, options = {}) {
+  try {
+    return await convertModelUnsafe(buffer, sourceUrl, options);
+  } catch (error) {
+    if (error instanceof FormatError) throw error;
+    const value = error || {};
+    throw new FormatError(value.code || 'conversion_failed', value.message || String(error), {
+      ...(value.code ? { causeCode: value.code } : {}),
+    });
+  }
+}
+
 export async function inspectBuffer(buffer, sourceUrl = '', options = {}) {
+  try {
+    buffer = toBuffer(buffer, 'Model');
+  } catch (error) {
+    return { format: 'unknown', category: 'other', confidence: 'unknown', bytes: 0, error: { code: error.code || 'invalid_buffer', message: error.message } };
+  }
   const detected = sniff(buffer, sourceUrl, options.contentType || '');
   const format = detected.format;
   const base = { format, category: detected.category, confidence: detected.confidence, bytes: buffer.length };
   try {
     if (format === 'glb') return { ...base, ...inspectGlb(buffer) };
     if (format === 'gltf') {
-      const json = JSON.parse(buffer.toString('utf8'));
+      const json = validateGltfJson(JSON.parse(buffer.toString('utf8').replace(/^\uFEFF/, '')));
       return {
         ...base,
         facts: {
