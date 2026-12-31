@@ -268,16 +268,41 @@ export async function openProviderMailbox({ baseUrl = DEFAULT_PROVIDER_BASE_URL,
   }
 }
 
-/** List message summaries (GET /messages, following pagination up to maxMessages). */
-export async function listProviderMessages({ baseUrl = DEFAULT_PROVIDER_BASE_URL, token, maxMessages = 50, timeoutMs, fetchImpl } = {}) {
+function hydraTotalItems(json) {
+  const total = json?.['hydra:totalItems'] ?? json?.totalItems;
+  return Number.isInteger(total) && total >= 0 ? total : null;
+}
+
+/**
+ * List message summaries with pagination accounting (GET /messages).
+ * Returns { messages, totalItems, truncated, pagesFetched }: `truncated`
+ * is true when the provider reports more messages than were fetched
+ * (hydra:totalItems), when the 10-page cap stopped pagination with more
+ * pages available, or when maxMessages sliced the result — so callers can
+ * surface it instead of silently presenting a partial inbox as complete.
+ */
+export async function listProviderMessagesDetailed({ baseUrl = DEFAULT_PROVIDER_BASE_URL, token, maxMessages = 50, timeoutMs, fetchImpl } = {}) {
   const messages = [];
   let next = '/messages';
+  let totalItems = null;
+  let pagesFetched = 0;
   for (let page = 0; page < 10 && next && messages.length < maxMessages; page++) {
     const json = await providerJson(baseUrl, next, { token, timeoutMs, fetchImpl });
+    pagesFetched++;
+    if (totalItems === null) totalItems = hydraTotalItems(json);
     for (const member of hydraMembers(json)) messages.push(normalizeMessageSummary(member));
     next = hydraNext(json);
   }
-  return messages.slice(0, maxMessages);
+  const sliced = messages.slice(0, maxMessages);
+  const truncated = (totalItems !== null && totalItems > sliced.length)
+    || (pagesFetched >= 10 && next !== null)
+    || messages.length > maxMessages;
+  return { messages: sliced, totalItems, truncated, pagesFetched };
+}
+
+/** List message summaries (GET /messages, following pagination up to maxMessages). */
+export async function listProviderMessages(options = {}) {
+  return (await listProviderMessagesDetailed(options)).messages;
 }
 
 export async function fetchProviderMessageDetail({ baseUrl = DEFAULT_PROVIDER_BASE_URL, token, id, timeoutMs, fetchImpl } = {}) {
@@ -344,12 +369,41 @@ async function writeAtomicFile(file, data) {
 export async function grabTempInbox({
   baseUrl = DEFAULT_PROVIDER_BASE_URL, address, password, outDir = './grabbed/temp-inbox',
   timeoutMs = 20000, maxMessages = 50, createIfMissing = false, dryRun = false, fetchImpl,
+  watchSeconds = 0, watchIntervalMs = 5000,
 } = {}) {
   const { token, accountId } = await openProviderMailbox({ baseUrl, address, password, createIfMissing, timeoutMs, fetchImpl });
   const root = path.resolve(outDir);
   const limitations = [];
   const messages = [];
-  const summaries = await listProviderMessages({ baseUrl, token, maxMessages, timeoutMs, fetchImpl });
+  let listed = await listProviderMessagesDetailed({ baseUrl, token, maxMessages, timeoutMs, fetchImpl });
+  if (watchSeconds > 0) {
+    // Poll until mail appears or the watch window elapses. An empty result
+    // after waiting is a race, not proof of "no mail will arrive": record
+    // it as an explicit limitation so ok:true/0-messages is never misread.
+    const deadline = Date.now() + Math.max(0, watchSeconds * 1000);
+    while (listed.messages.length === 0) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await sleep(Math.min(Math.max(10, watchIntervalMs), remaining));
+      listed = await listProviderMessagesDetailed({ baseUrl, token, maxMessages, timeoutMs, fetchImpl });
+    }
+    if (listed.messages.length === 0) {
+      limitations.push({
+        code: 'watch_window_empty',
+        message: `Watch window (${watchSeconds}s) ended with no messages. Mail arriving later is not included — re-run with a longer --watch-seconds if you expect mail.`,
+        watchSeconds,
+      });
+    }
+  }
+  const summaries = listed.messages;
+  if (listed.truncated) {
+    limitations.push({
+      code: 'messages_truncated',
+      message: `Provider reports ${listed.totalItems ?? 'more'} message(s) but only ${summaries.length} were fetched within the pagination/maxMessages caps. Raise maxMessages to fetch the rest.`,
+      totalItems: listed.totalItems,
+      fetched: summaries.length,
+    });
+  }
   for (const summary of summaries) {
     let sourceText;
     try {
@@ -413,6 +467,8 @@ export async function grabTempInbox({
       messages: messages.length,
       attachments: messages.reduce((sum, m) => sum + m.attachments.length, 0),
       limitations: limitations.length,
+      providerTotalItems: listed.totalItems,
+      truncated: listed.truncated,
     },
     messages,
     limitations,

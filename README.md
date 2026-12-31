@@ -273,6 +273,13 @@ The client honors `429` responses with bounded backoff (honoring
 `Retry-After`) instead of failing immediately, and an empty provider domain
 list (e.g. mail.tm currently returning zero domains) surfaces as a distinct
 `provider_no_domains` error — a provider-side condition, not a config error.
+Two honesty guarantees: a watch window that ends with no mail is reported as
+a `watch_window_empty` limitation (never a silent "ok, 0 messages"), and if
+the provider reports more messages than pagination/`maxMessages` fetched,
+a `messages_truncated` limitation records the totals (`stats.providerTotalItems`,
+`stats.truncated`). Use `--hide-password` with `ga temp-mail generate` (or
+`includePassword: false` on the MCP tool) to keep the generated password out
+of terminal/logged output; it still lands in the saved credentials file.
 Use this for your own testing/privacy mailboxes — not to bypass another
 service's sign-in, paywall, or bot controls.
 

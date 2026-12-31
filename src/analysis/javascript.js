@@ -70,30 +70,42 @@ export function analyzeJavaScript(text, baseUrl = 'https://local.invalid/script.
   const seenEndpoints = new Set();
   const seenRoutes = new Set();
   for (const { value, index } of stringLiterals(src)) {
-    if (!value || /^(?:data|blob|javascript|mailto):/i.test(value) || value.includes('${') || /\s/.test(value)) continue;
+    if (!value || /^(?:data|blob|javascript|mailto):/i.test(value) || /\s/.test(value)) continue;
+    // Template literals with ${...} cannot be resolved exactly, but their
+    // static prefix (e.g. `/api/mail/${id}` -> `/api/mail/`) is still useful
+    // evidence — reported at template-prefix confidence, never as exact.
+    const templateAt = value.indexOf('${');
+    const candidate = templateAt >= 0 ? value.slice(0, templateAt) : value;
+    if (!candidate || candidate === '/') continue;
     // Statement-local context: a fetch( two statements earlier must not
     // claim this string as its URL. Take the text since the last ';' or
     // newline before the literal.
     const boundary = Math.max(src.lastIndexOf(';', index - 1), src.lastIndexOf('\n', index - 1));
     const before = src.slice(boundary + 1, index);
     const line = lineOf(src, index);
-    if (REQUEST_CONTEXT_RE.test(before) && isResolvablePath(value)) {
-      const url = normalizeUrl(value, baseUrl);
+    if (REQUEST_CONTEXT_RE.test(before) && isResolvablePath(candidate)) {
+      const url = normalizeUrl(candidate, baseUrl);
       if (url) {
         const method = inferMethod(src, index, before);
         const key = `${method} ${url}`;
         if (!seenEndpoints.has(key)) {
           seenEndpoints.add(key);
-          endpoints.push({ url, method, line, confidence: API_HINT_RE.test(new URL(url).pathname) ? 'api' : 'request' });
+          endpoints.push({
+            url, method, line,
+            confidence: templateAt >= 0 ? 'template-prefix' : (API_HINT_RE.test(new URL(url).pathname) ? 'api' : 'request'),
+          });
         }
         continue;
       }
     }
-    if (value.startsWith('/') && value.length > 1 && !/\.[a-z0-9]{1,8}(?:[?#].*)?$/i.test(value)) {
-      const url = normalizeUrl(value, baseUrl);
+    if (candidate.startsWith('/') && candidate.length > 1 && !/\.[a-z0-9]{1,8}(?:[?#].*)?$/i.test(candidate)) {
+      const url = normalizeUrl(candidate, baseUrl);
       if (url && !seenRoutes.has(url)) {
         seenRoutes.add(url);
-        routes.push({ path: value, url, line, confidence: API_HINT_RE.test(value) ? 'api' : 'route' });
+        routes.push({
+          path: candidate, url, line,
+          confidence: templateAt >= 0 ? 'template-prefix' : (API_HINT_RE.test(candidate) ? 'api' : 'route'),
+        });
       }
     }
   }
@@ -162,7 +174,7 @@ export function analyzeJavaScript(text, baseUrl = 'https://local.invalid/script.
     },
     limitations,
     unknowns: [
-      'Endpoints assembled from variables, template placeholders, or runtime configuration were not resolved.',
+      'Endpoints assembled from variables or runtime configuration were not resolved; template-literal URLs appear only by static prefix at template-prefix confidence.',
       'Route strings are candidates from literals only; server-side routing was not inspected.',
     ],
   };
