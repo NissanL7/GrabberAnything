@@ -108,7 +108,7 @@ export const MODEL_FORMATS = new Set([
 export const TEXT_FORMATS = new Set([
   'gltf', 'obj', 'mtl', 'dae', 'usda', 'ifc', 'step', 'iges', 'md5mesh',
   'md5anim', 'css', 'js', 'json', 'xml', 'csv', 'yaml', 'svg', 'txt', 'md',
-  'glsl', 'wgsl', 'hlsl', 'stl', 'ply', 'x',
+  'glsl', 'wgsl', 'hlsl', 'stl', 'ply', 'x', 'vrm',
 ]);
 
 const MIME_FORMATS = Object.freeze({
@@ -124,6 +124,7 @@ const MIME_FORMATS = Object.freeze({
   'video/x-matroska': 'mkv', 'video/x-msvideo': 'avi',
   'font/woff': 'woff', 'font/woff2': 'woff2', 'font/ttf': 'ttf', 'font/otf': 'otf',
   'application/font-woff': 'woff', 'application/font-woff2': 'woff2',
+  'model/vrm': 'vrm', 'application/vnd.vrm': 'vrm',
   'text/html': 'html', 'text/css': 'css', 'application/javascript': 'js',
   'text/javascript': 'js', 'application/json': 'json', 'application/xml': 'xml', 'text/xml': 'xml',
 });
@@ -240,6 +241,7 @@ export function sniff(buffer, url = '', contentType = '') {
   if ((format === 'unknown' || confidence === 'unknown') && mime) {
     if (mime.includes('model/gltf-binary')) { format = 'glb'; category = 'model'; confidence = 'mime'; }
     else if (mime.includes('model/gltf+json')) { format = 'gltf'; category = 'model'; confidence = 'mime'; }
+    else if (mime.includes('model/vrm') || mime.includes('application/vnd.vrm')) { format = 'vrm'; category = 'model'; confidence = 'mime'; }
     else if (mime.includes('image/')) { format = formatForMime(mime, ext); category = 'texture'; confidence = 'mime'; }
     else if (mime.includes('audio/')) { format = formatForMime(mime, ext); category = 'audio'; confidence = 'mime'; }
     else if (mime.includes('video/')) { format = formatForMime(mime, ext); category = 'video'; confidence = 'mime'; }

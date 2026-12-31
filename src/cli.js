@@ -35,8 +35,8 @@ Options:
       --sitemap                 Also enqueue URLs from /sitemap.xml
       --include <regex>         Include matching discovered URLs (repeatable/comma-separated)
       --exclude <regex>         Exclude matching URLs (including the seed)
-      --cdp-url <ws-url>        Capture JS/WebGL requests through Chrome DevTools Protocol
-      --wait <ms>               CDP capture wait time (default: 5000)
+      --cdp-url <ws-url>        Discover public JS/WebGL asset URLs through Chrome DevTools Protocol
+      --wait <ms>               CDP capture wait time in ms; 0 disables the wait (default: 5000)
       --timeout <ms>            Request timeout (default: 20000)
       --retries <n>             Retry count (default: 2)
       --dry-run                 List planned downloads

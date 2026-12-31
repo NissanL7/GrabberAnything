@@ -139,7 +139,7 @@ export function formatCatalog() {
     detectionOnly: SUPPORTED_FORMATS.detectionOnly,
     notes: [
       'GLB is validated and preserved.',
-      'glTF, OBJ, STL, and PLY are converted locally to self-contained GLB where supported.',
+      'glTF, JSON VRM, OBJ, STL, and PLY are converted locally to self-contained GLB where supported; binary VRM/GLB is preserved.',
       'FBX, DAE, USD, BLEND, and other formats require a local Assimp or Blender converter.',
       'Detection does not imply that a proprietary format can be decoded.',
       '.binz/OSGJS is detection-only: archive the opaque bytes if authorized, but do not expect GLB conversion.',

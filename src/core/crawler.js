@@ -25,6 +25,12 @@ function errorInfo(error, fallback = 'request_failed') {
   return { code: value.code || (value.status ? `http_${value.status}` : fallback), message: value.message || String(value) };
 }
 
+function isAccessControlFailure(info = {}) {
+  const code = info.code || '';
+  return ['waf_challenge', 'waf_blocked', 'blocked_by_policy', 'empty_response', 'http_401', 'http_403', 'http_407', 'http_429'].includes(code)
+    || [401, 403, 407, 429].includes(info.status);
+}
+
 function withFormatLimitations(result, format, url) {
   const limitations = [];
   if (format === 'binz') {
@@ -251,20 +257,32 @@ export class Grabber {
     if (extra.cdpUrl) this.options.cdpUrl = extra.cdpUrl;
     if (extra.waitMs != null) this.options.waitMs = extra.waitMs;
 
+    let browserAssetsAvailable = false;
     if (this.options.cdpUrl) {
-      const captured = await captureWithCdp(target, this.options.cdpUrl, this.options.waitMs || 5000);
+      const captured = await captureWithCdp(target, this.options.cdpUrl, this.options.waitMs ?? 5000);
       for (const warning of captured.limitations) this.warnings.push(warning);
+      // CDP returns metadata only. Never turn a browser response into a
+      // downloadable body; the normal HTTP client remains responsible for
+      // policy checks and fetching the public URL.
       const records = [];
-      for (const url of captured.urls) {
-        if (url === target) continue;
-        const classified = classifyUrl(url);
-        if (classified.category !== 'other' || classified.format !== 'unknown') {
-          records.push({ url, source: 'cdp', sourceUrl: target, depth: 0 });
-        } else if (this.options.crawlPages) {
-          await this.enqueuePage(url, 1, 'cdp');
+      if (Array.isArray(captured.assets)) {
+        records.push(...captured.assets);
+      } else {
+        // Backwards compatibility for callers supplying the original CDP
+        // result shape, which contained URLs but no asset metadata.
+        for (const url of captured.urls) {
+          if (url === target) continue;
+          const classified = classifyUrl(url);
+          if (classified.category !== 'other' || classified.format !== 'unknown') {
+            records.push({ url, category: classified.category, format: classified.format, source: 'cdp', sourceUrl: target, depth: 0 });
+          } else if (this.options.crawlPages) {
+            await this.enqueuePage(url, 1, 'cdp');
+          }
         }
       }
-      await this.ingest(records, target, 0);
+      await this.ingest(records.filter((record) => record.url !== target), target, 0);
+      browserAssetsAvailable = [...this.assets.values()]
+        .some((record) => matchesTypes(record.category, this.options.types));
     }
 
     if (this.options.sitemap) await this.ingestSitemap(`${this.rootOrigin}/sitemap.xml`);
@@ -283,7 +301,10 @@ export class Grabber {
       if (!response) {
         if (page.url === target) {
           const info = this.fetchErrors.get(page.url) || { code: 'request_failed', message: `Could not fetch target ${page.url}` };
-          this.targetError = { ...info, url: page.url };
+          // A user-controlled browser may have found public asset URLs even
+          // when the ordinary page request fails. Do not hide WAF, login,
+          // robots, or other access-control failures behind that capture.
+          if (!browserAssetsAvailable || isAccessControlFailure(info)) this.targetError = { ...info, url: page.url };
         }
         continue;
       }
@@ -298,7 +319,7 @@ export class Grabber {
         };
         this.fetchErrors.set(page.url, info);
         this.addLimitation(info.code, info.message, { url: page.url, operation: 'text_fetch', cause: info.code });
-        if (page.url === target) this.targetError = info;
+        if (page.url === target && (!browserAssetsAvailable || isAccessControlFailure(info))) this.targetError = info;
         continue;
       }
       try {
@@ -310,7 +331,7 @@ export class Grabber {
       } catch (error) {
         const info = errorInfo(error, 'html_parse_failed');
         this.addLimitation(info.code, `Could not parse ${page.url}: ${info.message}`, { url: page.url, operation: 'html_parse' });
-        if (page.url === target) this.targetError = { ...info, url: page.url };
+        if (page.url === target && !browserAssetsAvailable) this.targetError = { ...info, url: page.url };
       }
     }
 

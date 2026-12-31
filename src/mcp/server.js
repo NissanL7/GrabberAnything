@@ -61,7 +61,7 @@ export const TOOL_DEFINITIONS = Object.freeze([
   {
     name: 'grab_assets',
     title: 'Grab website assets and convert 3D models to GLB',
-    description: 'Discover assets recursively in HTML, CSS, JavaScript, glTF manifests, sitemaps, and optionally CDP network traffic. Downloads selected assets and writes a manifest. Only use on sites you are authorized to archive.',
+    description: 'Discover assets recursively in HTML, CSS, JavaScript, glTF manifests, sitemaps, and optionally public HTTP(S) URLs from user-controlled CDP browser capture. Downloads selected assets and writes a manifest. Only use on sites you are authorized to archive.',
     inputSchema: targetSchema('url'),
   },
   {
@@ -85,7 +85,7 @@ export const TOOL_DEFINITIONS = Object.freeze([
   {
     name: 'convert_model',
     title: 'Convert a model to GLB',
-    description: 'Convert a local file or URL to a self-contained GLB. glTF/OBJ/STL/PLY use native converters; other formats may require Assimp or Blender on PATH.',
+    description: 'Convert a local file or URL to a self-contained GLB. glTF/JSON VRM/OBJ/STL/PLY use native converters; binary VRM/GLB is preserved. Other formats may require Assimp or Blender on PATH. For browser-only previews, use an official authorized download and pass that local file here.',
     inputSchema: {
       type: 'object',
       properties: {

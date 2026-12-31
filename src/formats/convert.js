@@ -19,7 +19,8 @@ async function convertModelUnsafe(buffer, sourceUrl, options = {}) {
     const inspected = inspectGlb(buffer);
     return { glb: buffer, format: 'glb', alreadyGlb: true, facts: inspected.facts, limitations: [], warnings: [] };
   }
-  if (format === 'gltf' || format === 'vrm' && buffer.toString('utf8', 0, 20).trimStart().startsWith('{')) {
+  const jsonVrm = format === 'vrm' && buffer.toString('utf8').replace(/^\uFEFF/, '').trimStart().startsWith('{');
+  if (format === 'gltf' || jsonVrm) {
     const result = await gltfToGlb(buffer, sourceUrl, options);
     return { ...result, format: 'glb', sourceFormat: format, alreadyGlb: false };
   }
@@ -65,7 +66,7 @@ export async function inspectBuffer(buffer, sourceUrl = '', options = {}) {
   const base = { format, category: detected.category, confidence: detected.confidence, bytes: buffer.length };
   try {
     if (format === 'glb') return { ...base, ...inspectGlb(buffer) };
-    if (format === 'gltf') {
+    if (format === 'gltf' || format === 'vrm') {
       const json = validateGltfJson(JSON.parse(buffer.toString('utf8').replace(/^\uFEFF/, '')));
       return {
         ...base,
@@ -102,7 +103,7 @@ export async function inspectBuffer(buffer, sourceUrl = '', options = {}) {
 
 export const SUPPORTED_FORMATS = Object.freeze({
   nativeGlb: ['glb'],
-  nativeConversion: ['gltf', 'obj', 'stl', 'ply'],
+  nativeConversion: ['gltf', 'vrm', 'obj', 'stl', 'ply'],
   externalConversion: ['fbx', 'dae', '3ds', 'blend', 'usd', 'usda', 'usdc', 'usdz', 'x', 'md5mesh', 'md5anim', 'skp', 'ifc', 'step', 'iges', 'brep'],
   detectionOnly: ['mtl', 'binz'],
 });

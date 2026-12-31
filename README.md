@@ -166,11 +166,26 @@ ga grab https://your-authorized-site.test \
 ```
 
 The capture enables `Network`, `Page`, and `Runtime`, navigates the supplied page
-target, listens for `Network.requestWillBeSent`, and reads resource/DOM URLs. A
+target, and listens for request/response events plus resource/DOM URLs. A
 browser-level websocket is also attempted through flattened target sessions.
-CDP is opt-in and requires a browser you control. It does not bypass access
-controls, and runtime-generated GPU buffers without a network URL are outside
-its capture scope.
+CDP is opt-in and requires a browser you control. It returns metadata only: it
+never reads browser response bodies or reuses cookies/authorization headers.
+Credential-bearing URLs, unsuccessful responses, and `blob:`/`data:` URLs are
+skipped with limitations; normal HTTP, robots, and redirect policy checks still
+apply before any download. WAF, login, and other access-control failures are not
+hidden by a browser capture.
+
+If a preview exists only as a browser `blob:` or in-memory object, use the
+site's legitimate **Download** option when one is available and authorized, then
+convert that local file with GrabberAnything:
+
+```bash
+ga convert ./downloads/avatar.vrm -o ./grabbed/avatar.glb
+```
+
+The MCP `convert_model` tool accepts the same local file path. This fallback does
+not extract or decrypt browser-only data; it only processes a file you obtained
+through an authorized download.
 
 ## Options
 

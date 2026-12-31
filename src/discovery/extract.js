@@ -148,7 +148,7 @@ function extractManifestInto(text, baseUrl, format, options, records, pages, sou
   const add = makeAdder(baseUrl, options, records, pages);
   const source = sourceLabel || `manifest:${baseUrl}`;
   let json = null;
-  if (format === 'gltf' || format === 'json') {
+  if (format === 'gltf' || format === 'json' || format === 'vrm') {
     try { json = JSON.parse(text); } catch { /* handled as generic text below */ }
   }
   if (json && typeof json === 'object') {

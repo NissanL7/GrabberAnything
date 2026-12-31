@@ -33,6 +33,11 @@ inspect a 3D file, or convert a model to GLB.
 6. If a model needs FBX/DAE/USD/BLEND conversion, call `doctor` and explain the
    external converter requirement. Never claim that an unconverted source is a
    GLB.
+7. For a JavaScript/WebGL preview, CDP may be used only with a browser you
+   control and an authorized public page. It discovers URLs/metadata; it does
+   not extract response bodies or reuse credentials. If the model is only a
+   browser `blob:`, use the site's official download option when authorized and
+   then call `convert_model` with that local file.
 
 ## Example tool calls
 
