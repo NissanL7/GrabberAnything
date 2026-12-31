@@ -31,7 +31,7 @@ function stringLiterals(text) {
   const patterns = [/"([^"\\\n]{1,2000})"/g, /'([^'\\\n]{1,2000})'/g, /`([^`\\]{1,2000})`/g];
   for (const pattern of patterns) {
     let match;
-    while ((match = pattern.exec(text))) values.push({ value: match[1], index: match.index });
+    while ((match = pattern.exec(text))) values.push({ value: match[1], index: match.index, end: match.index + match[0].length });
   }
   return values.sort((a, b) => a.index - b.index);
 }
@@ -69,14 +69,16 @@ export function analyzeJavaScript(text, baseUrl = 'https://local.invalid/script.
   const routes = [];
   const seenEndpoints = new Set();
   const seenRoutes = new Set();
-  for (const { value, index } of stringLiterals(src)) {
+  for (const { value, index, end } of stringLiterals(src)) {
     if (!value || /^(?:data|blob|javascript|mailto):/i.test(value) || /\s/.test(value)) continue;
-    // Template literals with ${...} cannot be resolved exactly, but their
-    // static prefix (e.g. `/api/mail/${id}` -> `/api/mail/`) is still useful
-    // evidence — reported at template-prefix confidence, never as exact.
+    // Template literals with ${...} and string concatenations ('/api/' + id)
+    // cannot be resolved exactly, but their static prefix is still useful
+    // evidence — reported at template-prefix / concat-prefix confidence,
+    // never as exact.
     const templateAt = value.indexOf('${');
     const candidate = templateAt >= 0 ? value.slice(0, templateAt) : value;
     if (!candidate || candidate === '/') continue;
+    const isConcat = templateAt < 0 && /^\s*\+(?![+=])/.test(src.slice(end, end + 8));
     // Statement-local context: a fetch( two statements earlier must not
     // claim this string as its URL. Take the text since the last ';' or
     // newline before the literal.
@@ -92,7 +94,7 @@ export function analyzeJavaScript(text, baseUrl = 'https://local.invalid/script.
           seenEndpoints.add(key);
           endpoints.push({
             url, method, line,
-            confidence: templateAt >= 0 ? 'template-prefix' : (API_HINT_RE.test(new URL(url).pathname) ? 'api' : 'request'),
+            confidence: templateAt >= 0 ? 'template-prefix' : isConcat ? 'concat-prefix' : (API_HINT_RE.test(new URL(url).pathname) ? 'api' : 'request'),
           });
         }
         continue;
@@ -104,7 +106,7 @@ export function analyzeJavaScript(text, baseUrl = 'https://local.invalid/script.
         seenRoutes.add(url);
         routes.push({
           path: candidate, url, line,
-          confidence: templateAt >= 0 ? 'template-prefix' : (API_HINT_RE.test(candidate) ? 'api' : 'route'),
+          confidence: templateAt >= 0 ? 'template-prefix' : isConcat ? 'concat-prefix' : (API_HINT_RE.test(candidate) ? 'api' : 'route'),
         });
       }
     }
@@ -174,7 +176,7 @@ export function analyzeJavaScript(text, baseUrl = 'https://local.invalid/script.
     },
     limitations,
     unknowns: [
-      'Endpoints assembled from variables or runtime configuration were not resolved; template-literal URLs appear only by static prefix at template-prefix confidence.',
+      'Endpoints assembled from variables or runtime configuration were not resolved; template-literal and concatenated URLs appear only by static prefix at template-prefix/concat-prefix confidence.',
       'Route strings are candidates from literals only; server-side routing was not inspected.',
     ],
   };
