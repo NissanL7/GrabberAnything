@@ -5,7 +5,10 @@
 GrabberAnything is a local Node.js CLI, library, and Model Context Protocol (MCP)
 server. Give it a website you are authorized to archive and it can:
 
-- discover assets in HTML, CSS, JavaScript, glTF manifests, XML, and sitemaps;
+- discover assets in HTML, CSS, JavaScript, glTF manifests, XML, sitemaps, and
+  JSON embedded in viewer/data containers;
+- retain explicitly referenced opaque assets with explicit unknown/proprietary
+  format limitations instead of silently dropping them;
 - optionally follow same-origin pages and capture JavaScript/WebGL network requests
   through a user-supplied Chrome DevTools Protocol endpoint;
 - download models, textures, HDRIs, audio, video, fonts, shaders, documents, data,
@@ -116,6 +119,7 @@ format, the page's delivery mechanism, and available local converters.
 | `.ply` | Handles ASCII and binary little/big-endian polygon meshes with common vertex properties. |
 | `.fbx`, `.dae`, `.3ds`, `.blend`, `.usd*`, `.x`, `.md5*`, `.skp`, `.ifc`, CAD formats | Detected; conversion uses a local Assimp or Blender-compatible converter when configured/available. |
 | `.vrm` | GLB/VRM containers are handled by the GLB path; JSON VRM uses glTF packing. |
+| `.binz` / proprietary viewer containers | Identified and optionally archived as opaque `other` assets. They are never decoded or represented as GLB; results include `unsupported_model_format`. |
 | PNG/JPEG/WebP/AVIF/KTX/DDS/HDR/EXR and other textures | Downloaded as assets; GPU texture payloads are not decoded. |
 | Audio, video, fonts, shaders, documents, JSON/XML/CSV, archives | Downloaded with extension/MIME/content detection. |
 
@@ -129,8 +133,11 @@ Known limits are intentional and visible in results: ZIP/other archives are
 downloaded but not unpacked; PLY point clouds without faces are not converted;
 OBJ materials cover a common MTL subset rather than every MTL feature; custom
 glTF extension resources are not automatically fetched; and CDP captures network
-URLs, not arbitrary runtime-generated GPU buffers. Authentication cookies and
-DRM circumvention are not provided.
+URLs, not arbitrary runtime-generated GPU buffers. Unknown and proprietary
+containers are preserved as opaque bytes when selected, with a limitation rather
+than a false GLB success. AWS WAF challenges and empty target responses return
+coded errors instead of looking like empty successful crawls. Authentication
+cookies and DRM circumvention are not provided.
 
 ### Optional converters
 
@@ -182,7 +189,7 @@ its capture scope.
 | `--no-deep-css` / `--no-deep-js` | off | Disable nested text parsing |
 | `--no-manifests` | off | Disable glTF/JSON/XML manifest following |
 | `--sitemap` | off | Enqueue `/sitemap.xml` URLs |
-| `--include` / `--exclude` | none | URL regex filters |
+| `--include` / `--exclude` | none | URL regex filters for discovered assets; the seed page remains eligible unless explicitly excluded or blocked by robots/same-domain policy |
 | `--dry-run` | off | Plan without downloading asset bytes |
 | `--no-resume` | off | Re-download existing outputs |
 | `--no-keep-source` | off | Do not retain converted source files |

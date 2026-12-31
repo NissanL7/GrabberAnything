@@ -41,6 +41,7 @@ function bounds(values, components) {
  */
 export function buildMeshGlb({ name = 'GrabberAnything mesh', primitives, materials = [], images = [] }) {
   if (!Array.isArray(primitives) || primitives.length === 0) throw new FormatError('invalid_mesh', 'No triangle primitives to convert');
+  if (!Array.isArray(materials) || !Array.isArray(images)) throw new FormatError('invalid_mesh', 'Mesh materials and images must be arrays');
   const chunks = [];
   const bufferViews = [];
   const accessors = [];
@@ -57,7 +58,16 @@ export function buildMeshGlb({ name = 'GrabberAnything mesh', primitives, materi
 
   function addView(data, target) {
     align();
-    const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    let buffer;
+    try {
+      if (Buffer.isBuffer(data)) buffer = data;
+      else if (data instanceof ArrayBuffer) buffer = Buffer.from(data);
+      else if (ArrayBuffer.isView(data)) buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+      else if (Array.isArray(data)) buffer = Buffer.from(data);
+      else throw new Error('expected binary data');
+    } catch (error) {
+      throw new FormatError('invalid_mesh', `Invalid mesh buffer data: ${error.message}`);
+    }
     const view = { buffer: 0, byteOffset: offset, byteLength: buffer.length };
     if (target) view.target = target;
     bufferViews.push(view);
@@ -67,12 +77,15 @@ export function buildMeshGlb({ name = 'GrabberAnything mesh', primitives, materi
   }
 
   for (const primitive of primitives) {
+    if (!primitive || typeof primitive !== 'object' || Array.isArray(primitive)) {
+      throw new FormatError('invalid_mesh', 'Each primitive must be an object');
+    }
     const attributes = {};
     for (const [semantic, raw] of Object.entries(primitive.attributes || {})) {
       const spec = ATTRIBUTE_TYPES[semantic];
       if (!spec) continue;
       const values = asFloatArray(raw, spec.components);
-      if (values.length % spec.components !== 0) throw new Error(`${semantic} attribute length is not aligned`);
+      if (values.length % spec.components !== 0) throw new FormatError('invalid_mesh', `${semantic} attribute length is not aligned`);
       const view = addView(values, 34962);
       const accessor = {
         bufferView: view,
@@ -83,8 +96,13 @@ export function buildMeshGlb({ name = 'GrabberAnything mesh', primitives, materi
       if (semantic === 'POSITION') Object.assign(accessor, bounds(values, spec.components));
       attributes[semantic] = accessors.push(accessor) - 1;
     }
-    if (attributes.POSITION == null) throw new Error('Every primitive needs POSITION data');
+    if (attributes.POSITION == null) throw new FormatError('invalid_mesh', 'Every primitive needs POSITION data');
     const positionCount = accessors[attributes.POSITION].count;
+    for (const [semantic, accessorIndex] of Object.entries(attributes)) {
+      if (accessors[accessorIndex].count !== positionCount) {
+        throw new FormatError('invalid_mesh', `${semantic} attribute count does not match POSITION`);
+      }
+    }
     let indices;
     if (primitive.indices && primitive.indices.length) {
       if (!Array.isArray(primitive.indices) && !ArrayBuffer.isView(primitive.indices)) {
@@ -113,7 +131,20 @@ export function buildMeshGlb({ name = 'GrabberAnything mesh', primitives, materi
     };
     const indexAccessorIndex = accessors.push(indexAccessor) - 1;
     const output = { attributes, indices: indexAccessorIndex, mode: 4 };
-    if (Number.isInteger(primitive.material) && primitive.material >= 0) output.material = primitive.material;
+    if (primitive.material !== undefined) {
+      if (!Number.isInteger(primitive.material) || primitive.material < 0) {
+        throw new FormatError('invalid_mesh', 'Primitive material index must be a non-negative integer');
+      }
+      // trianglePrimitive uses material 0 as a convenient default even for
+      // material-less STL/PLY meshes. Do not emit a dangling reference when
+      // no materials array exists, but reject other explicit references.
+      if (materials.length) {
+        if (primitive.material >= materials.length) throw new FormatError('invalid_mesh', `Primitive material index ${primitive.material} is out of range`);
+        output.material = primitive.material;
+      } else if (primitive.material !== 0) {
+        throw new FormatError('invalid_mesh', `Primitive material index ${primitive.material} has no materials array`);
+      }
+    }
     jsonPrimitives.push(output);
   }
 

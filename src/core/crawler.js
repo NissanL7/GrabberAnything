@@ -25,6 +25,26 @@ function errorInfo(error, fallback = 'request_failed') {
   return { code: value.code || (value.status ? `http_${value.status}` : fallback), message: value.message || String(value) };
 }
 
+function withFormatLimitations(result, format, url) {
+  const limitations = [];
+  if (format === 'binz') {
+    limitations.push({
+      code: 'unsupported_model_format',
+      message: `${url} is proprietary OSGJS/.binz data; the bytes can be archived, but GrabberAnything cannot decode them or produce GLB`,
+      format,
+      url,
+    });
+  } else if (format === 'unknown') {
+    limitations.push({
+      code: 'unknown_format',
+      message: `${url} has an unidentified format; no GLB conversion will be attempted`,
+      format,
+      url,
+    });
+  }
+  return limitations.length ? { ...result, limitations: [...(result.limitations || []), ...limitations] } : result;
+}
+
 async function exists(file) {
   try { await stat(file); return true; } catch { return false; }
 }
@@ -57,6 +77,26 @@ export class Grabber {
     this.limitNotified = new Set();
   }
 
+  /** Start a fresh target run while retaining the configured options/client. */
+  resetRun() {
+    this.assets.clear();
+    this.pageQueue = [];
+    this.queuedPages.clear();
+    this.visitedPages.clear();
+    this.visitedText.clear();
+    this.textCache.clear();
+    this.results = [];
+    this.limitations = [];
+    this.warnings = [];
+    this.targetError = null;
+    this.fetchErrors.clear();
+    this.pagesFetched = 0;
+    this.limitNotified.clear();
+    this.manifestPath = null;
+    this.client.robotsCache.clear();
+    this.client.robotsWarnings.length = 0;
+  }
+
   addLimitation(code, message, details = {}) {
     const key = `${code}:${message}`;
     if (this.limitNotified.has(key)) return;
@@ -73,8 +113,9 @@ export class Grabber {
         continue;
       }
       const classified = classifyUrl(url);
-      const force = item.force === true || item.role === 'gltf-buffer';
-      if (!force && classified.category === 'other' && classified.format === 'unknown') continue;
+      // Explicitly discovered opaque assets are retained as `other` records.
+      // They are downloaded as bytes when selected, never mislabeled as GLB;
+      // unknown/proprietary formats receive explicit limitations below.
       if (!await this.client.isAllowed(url)) {
         this.addLimitation('blocked_by_policy', `Not downloaded: ${url}`, { url, reason: 'robots.txt, include, or exclude policy' });
         continue;
@@ -135,10 +176,10 @@ export class Grabber {
     }
   }
 
-  async fetchText(url) {
+  async fetchText(url, extra = {}) {
     if (this.textCache.has(url)) return this.textCache.get(url);
     try {
-      const response = await this.client.getText(url);
+      const response = await this.client.getText(url, extra);
       this.textCache.set(url, response);
       if (this.textCache.size > 32) this.textCache.delete(this.textCache.keys().next().value);
       return response;
@@ -200,6 +241,7 @@ export class Grabber {
   async discover(targetUrl, extra = {}) {
     const target = normalizeUrl(targetUrl);
     if (!target) throw new Error(`Invalid HTTP(S) target URL: ${targetUrl}`);
+    this.resetRun();
     this.targetUrl = target;
     this.rootOrigin = new URL(target).origin;
     this.targetError = null;
@@ -232,12 +274,12 @@ export class Grabber {
     while (this.pageQueue.length && this.pagesFetched < this.options.maxPages) {
       const page = this.pageQueue.shift();
       if (this.visitedPages.has(page.url)) continue;
-      if (!await this.client.isAllowed(page.url)) {
+      if (!await this.client.isAllowed(page.url, { target: page.url === target })) {
         if (page.url === target) this.targetError = { code: 'blocked_by_policy', message: `Target blocked by policy: ${page.url}`, url: page.url };
         this.addLimitation('blocked_by_policy', `Page not fetched: ${page.url}`, { url: page.url });
         continue;
       }
-      const response = await this.fetchText(page.url);
+      const response = await this.fetchText(page.url, { target: page.url === target });
       if (!response) {
         if (page.url === target) {
           const info = this.fetchErrors.get(page.url) || { code: 'request_failed', message: `Could not fetch target ${page.url}` };
@@ -247,6 +289,18 @@ export class Grabber {
       }
       this.visitedPages.add(page.url);
       this.pagesFetched++;
+      if (response.buffer.length === 0) {
+        const info = {
+          code: 'empty_response',
+          message: `Empty HTTP ${response.status} response for ${page.url}; there is no page content to inspect`,
+          status: response.status,
+          url: page.url,
+        };
+        this.fetchErrors.set(page.url, info);
+        this.addLimitation(info.code, info.message, { url: page.url, operation: 'text_fetch', cause: info.code });
+        if (page.url === target) this.targetError = info;
+        continue;
+      }
       try {
         const extracted = extractHtmlAssets(response.text, page.url, this.options);
         await this.ingest(extracted.assets, page.url, page.depth);
@@ -312,10 +366,10 @@ export class Grabber {
     const initialExtension = extensionOf(record.url) || (record.format === 'unknown' ? 'bin' : record.format);
     let outputRelative = relativeAssetPath(record.url, isModelFormat(record.format) ? 'model' : record.category, isModelFormat(record.format) ? 'glb' : initialExtension);
     let outputAbsolute = resolveInside(this.options.outDir, outputRelative);
-    if (this.options.dryRun) return { ...base, status: 'planned', path: outputRelative };
+    if (this.options.dryRun) return withFormatLimitations({ ...base, status: 'planned', path: outputRelative }, record.format, record.url);
     if (this.options.resume && await exists(outputAbsolute)) {
       const info = await stat(outputAbsolute);
-      return { ...base, status: 'skipped', path: outputRelative, bytes: info.size };
+      return withFormatLimitations({ ...base, status: 'skipped', path: outputRelative, bytes: info.size }, record.format, record.url);
     }
     let response;
     try {
@@ -347,7 +401,7 @@ export class Grabber {
         outputAbsolute = resolveInside(this.options.outDir, outputRelative);
         if (this.options.keepSource && actualFormat !== 'glb') await writeAtomic(sourceAbsolute, response.buffer);
         await writeAtomic(outputAbsolute, converted.glb);
-        return {
+        return withFormatLimitations({
           ...base,
           category: 'model',
           sourceFormat: actualFormat,
@@ -361,11 +415,11 @@ export class Grabber {
           facts: converted.facts || null,
           limitations: converted.limitations || [],
           warnings: converted.warnings || [],
-        };
+        }, actualFormat, record.url);
       } catch (error) {
         // Preserve the original even when no converter is available.
         await writeAtomic(sourceAbsolute, response.buffer);
-        return {
+        return withFormatLimitations({
           ...base,
           sourceFormat: actualFormat,
           status: 'saved-source',
@@ -373,7 +427,7 @@ export class Grabber {
           sourceBytes: response.buffer.length,
           error: errorInfo(error, 'conversion_failed'),
           limitations: [{ code: error.code || 'conversion_failed', message: error.message || String(error) }],
-        };
+        }, actualFormat, record.url);
       }
     }
 
@@ -382,7 +436,7 @@ export class Grabber {
     outputRelative = relativeAssetPath(record.url, category, extension);
     outputAbsolute = resolveInside(this.options.outDir, outputRelative);
     await writeAtomic(outputAbsolute, response.buffer);
-    return {
+    return withFormatLimitations({
       ...base,
       category,
       sourceFormat: actualFormat,
@@ -391,7 +445,7 @@ export class Grabber {
       path: outputRelative,
       bytes: response.buffer.length,
       sha256: createHash('sha256').update(response.buffer).digest('hex'),
-    };
+    }, actualFormat, record.url);
   }
 
   async download() {
@@ -513,6 +567,7 @@ export class Grabber {
   async grabUrl(url) {
     const target = normalizeUrl(url);
     if (!target) throw new Error(`Invalid HTTP(S) asset URL: ${url}`);
+    this.resetRun();
     this.targetUrl = target;
     this.rootOrigin = new URL(target).origin;
     this.targetError = null;

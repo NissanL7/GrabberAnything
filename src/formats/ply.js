@@ -7,6 +7,7 @@ const TYPE_SIZES = {
   int: 4, int32: 4, uint: 4, uint32: 4,
   float: 4, float32: 4, double: 8, float64: 8,
 };
+const INTEGER_TYPES = new Set(['char', 'int8', 'uchar', 'uint8', 'short', 'int16', 'ushort', 'uint16', 'int', 'int32', 'uint', 'uint32']);
 
 function propertyType(name) {
   return TYPE_SIZES[name] ? name : null;
@@ -30,14 +31,20 @@ function parseHeader(buffer) {
   for (const line of lines.slice(1)) {
     const parts = line.split(/\s+/);
     if (parts[0] === 'element') {
-      current = { name: parts[1], count: Number(parts[2]), properties: [] };
+      const count = Number(parts[2]);
+      if (!parts[1] || !Number.isSafeInteger(count) || count < 0) throw new Error(`Invalid PLY element ${parts[1] || ''} count`);
+      current = { name: parts[1], count, properties: [] };
       elements.push(current);
     } else if (parts[0] === 'property' && current) {
       if (parts[1] === 'list') {
-        current.properties.push({ list: true, countType: parts[2], type: parts[3], name: parts[4] });
+        const countType = propertyType(parts[2]);
+        const type = propertyType(parts[3]);
+        if (!INTEGER_TYPES.has(countType) || !type) throw new Error('PLY list property has an invalid type');
+        current.properties.push({ list: true, countType, type, name: parts[4] });
       } else {
         const type = propertyType(parts[1]);
-        if (type) current.properties.push({ list: false, type, name: parts[2] });
+        if (!type) throw new Error(`Unsupported PLY property type ${parts[1] || ''}`);
+        current.properties.push({ list: false, type, name: parts[2] });
       }
     }
   }
@@ -65,18 +72,32 @@ function parseAscii(buffer, header) {
   const tokens = text.split(/\s+/).filter(Boolean);
   let cursor = 0;
   const elements = [];
+  const number = () => {
+    if (cursor >= tokens.length) throw new Error('PLY ASCII data is truncated');
+    const value = Number(tokens[cursor++]);
+    if (!Number.isFinite(value)) throw new Error('PLY ASCII data contains a non-finite number');
+    return value;
+  };
   for (const element of header.elements) {
+    // Every property-bearing row needs at least one token. Also bound
+    // property-less rows by the available token count so they cannot cause an
+    // allocation/iteration attack with a tiny input file.
+    if (element.count > Math.max(1, tokens.length - cursor)) {
+      throw new Error(`PLY element ${element.name} count exceeds available ASCII data`);
+    }
     const rows = [];
     for (let i = 0; i < element.count; i++) {
       const row = {};
       for (const property of element.properties) {
         if (property.list) {
-          const count = Number(tokens[cursor++]);
+          const count = number();
+          if (!Number.isSafeInteger(count) || count < 0) throw new Error('PLY list count must be a non-negative integer');
+          if (count > tokens.length - cursor) throw new Error('PLY list exceeds available ASCII data');
           const values = [];
-          for (let j = 0; j < count; j++) values.push(Number(tokens[cursor++]));
+          for (let j = 0; j < count; j++) values.push(number());
           row[property.name] = values;
         } else {
-          row[property.name] = Number(tokens[cursor++]);
+          row[property.name] = number();
         }
       }
       rows.push(row);
@@ -97,12 +118,23 @@ function parseBinary(buffer, header) {
     return value;
   }
   for (const element of header.elements) {
+    const minimumRowSize = element.properties.reduce((size, property) => {
+      return size + TYPE_SIZES[property.list ? property.countType : property.type];
+    }, 0);
+    const remaining = view.byteLength - offset;
+    if (minimumRowSize === 0 && element.count > 0) throw new Error(`PLY element ${element.name} has no readable properties`);
+    if (minimumRowSize && element.count > Math.floor(remaining / minimumRowSize)) {
+      throw new Error(`PLY element ${element.name} is truncated`);
+    }
     const rows = [];
     for (let i = 0; i < element.count; i++) {
       const row = {};
       for (const property of element.properties) {
         if (property.list) {
           const count = scalar(property.countType);
+          if (!Number.isSafeInteger(count) || count < 0) throw new Error('PLY list count must be a non-negative integer');
+          const itemSize = TYPE_SIZES[property.type];
+          if (count > Math.floor((view.byteLength - offset) / itemSize)) throw new Error('PLY list is truncated');
           const values = [];
           for (let j = 0; j < count; j++) values.push(scalar(property.type));
           row[property.name] = values;

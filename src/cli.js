@@ -33,8 +33,8 @@ Options:
       --no-deep-js              Do not parse downloaded JavaScript
       --no-manifests            Do not follow glTF/JSON/XML manifests
       --sitemap                 Also enqueue URLs from /sitemap.xml
-      --include <regex>         Include only matching URLs (repeatable/comma-separated)
-      --exclude <regex>         Exclude matching URLs
+      --include <regex>         Include matching discovered URLs (repeatable/comma-separated)
+      --exclude <regex>         Exclude matching URLs (including the seed)
       --cdp-url <ws-url>        Capture JS/WebGL requests through Chrome DevTools Protocol
       --wait <ms>               CDP capture wait time (default: 5000)
       --timeout <ms>            Request timeout (default: 20000)

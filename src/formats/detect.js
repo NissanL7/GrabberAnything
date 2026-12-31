@@ -88,6 +88,10 @@ export const EXTENSIONS = Object.freeze({
   '7z': ['archive', '7z'],
   tar: ['archive', 'tar'],
   gz: ['archive', 'gz'],
+  // Sketchfab's public viewer uses this proprietary container. It is useful
+  // to identify and archive the bytes, but it is deliberately not a model
+  // conversion format: no decoder is implied by recognizing the suffix.
+  binz: ['other', 'binz'],
   glsl: ['shader', 'glsl'],
   vert: ['shader', 'glsl'],
   frag: ['shader', 'glsl'],
@@ -106,6 +110,28 @@ export const TEXT_FORMATS = new Set([
   'md5anim', 'css', 'js', 'json', 'xml', 'csv', 'yaml', 'svg', 'txt', 'md',
   'glsl', 'wgsl', 'hlsl', 'stl', 'ply', 'x',
 ]);
+
+const MIME_FORMATS = Object.freeze({
+  'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+  'image/avif': 'avif', 'image/gif': 'gif', 'image/bmp': 'bmp', 'image/tiff': 'tiff',
+  'image/svg+xml': 'svg', 'image/x-icon': 'ico', 'image/vnd.microsoft.icon': 'ico',
+  'image/jxl': 'jxl', 'image/vnd.radiance': 'hdr', 'image/hdr': 'hdr',
+  'image/x-exr': 'exr', 'image/exr': 'exr',
+  'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav',
+  'audio/ogg': 'ogg', 'audio/flac': 'flac', 'audio/aac': 'aac', 'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a', 'audio/opus': 'opus',
+  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
+  'video/x-matroska': 'mkv', 'video/x-msvideo': 'avi',
+  'font/woff': 'woff', 'font/woff2': 'woff2', 'font/ttf': 'ttf', 'font/otf': 'otf',
+  'application/font-woff': 'woff', 'application/font-woff2': 'woff2',
+  'text/html': 'html', 'text/css': 'css', 'application/javascript': 'js',
+  'text/javascript': 'js', 'application/json': 'json', 'application/xml': 'xml', 'text/xml': 'xml',
+});
+
+function formatForMime(mime, extension, fallback = 'bin') {
+  const normalized = String(mime || '').split(';')[0].trim().toLowerCase();
+  return MIME_FORMATS[normalized] || extension || fallback;
+}
 
 export function extensionOf(url) {
   try {
@@ -214,13 +240,15 @@ export function sniff(buffer, url = '', contentType = '') {
   if ((format === 'unknown' || confidence === 'unknown') && mime) {
     if (mime.includes('model/gltf-binary')) { format = 'glb'; category = 'model'; confidence = 'mime'; }
     else if (mime.includes('model/gltf+json')) { format = 'gltf'; category = 'model'; confidence = 'mime'; }
-    else if (mime.includes('image/')) { format = ext || 'image'; category = 'texture'; confidence = 'mime'; }
-    else if (mime.includes('audio/')) { format = ext || 'audio'; category = 'audio'; confidence = 'mime'; }
-    else if (mime.includes('video/')) { format = ext || 'video'; category = 'video'; confidence = 'mime'; }
-    else if (mime.includes('font/')) { format = ext || 'font'; category = 'font'; confidence = 'mime'; }
+    else if (mime.includes('image/')) { format = formatForMime(mime, ext); category = 'texture'; confidence = 'mime'; }
+    else if (mime.includes('audio/')) { format = formatForMime(mime, ext); category = 'audio'; confidence = 'mime'; }
+    else if (mime.includes('video/')) { format = formatForMime(mime, ext); category = 'video'; confidence = 'mime'; }
+    else if (mime.includes('font/') || mime.includes('application/font')) { format = formatForMime(mime, ext); category = 'font'; confidence = 'mime'; }
     else if (mime.includes('javascript')) { format = 'js'; category = 'script'; confidence = 'mime'; }
     else if (mime.includes('text/css')) { format = 'css'; category = 'style'; confidence = 'mime'; }
+    else if (mime.includes('text/html')) { format = 'html'; category = 'other'; confidence = 'mime'; }
     else if (mime.includes('json')) { format = 'json'; category = 'data'; confidence = 'mime'; }
+    else if (mime.includes('xml')) { format = 'xml'; category = 'data'; confidence = 'mime'; }
   }
 
   // A known extension is useful, but binary magic wins over a wrong suffix.

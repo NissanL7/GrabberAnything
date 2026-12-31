@@ -221,6 +221,16 @@ test('local target byte caps are checked before conversion', async () => {
   });
 });
 
+test('local glTF dependency byte caps are enforced', async () => {
+  await withTempDir(async (dir) => {
+    const input = path.join(dir, 'model.gltf');
+    const output = path.join(dir, 'model.glb');
+    await writeFile(path.join(dir, 'mesh.bin'), Buffer.alloc(300));
+    await writeFile(input, JSON.stringify({ asset: { version: '2.0' }, buffers: [{ uri: 'mesh.bin', byteLength: 300 }] }));
+    await assert.rejects(convertTarget(input, output, { maxBytes: 200, respectRobots: false }), (error) => error.code === 'too_large');
+  });
+});
+
 test('MCP rejects malformed options before starting a tool', async () => {
   const lines = [];
   await handleMcpMessage(JSON.stringify({

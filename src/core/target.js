@@ -56,7 +56,11 @@ export function targetLoaders(target, client, options = {}) {
     catch { throw codedError('dependency_scheme_blocked', `Invalid dependency URL: ${url}`); }
     if (parsed.protocol === 'file:') {
       if (!localTarget) throw codedError('dependency_scheme_blocked', `Remote model cannot load local file dependency: ${url}`);
-      const buffer = await readFile(fileURLToPath(url));
+      const filePath = fileURLToPath(url);
+      const info = await stat(filePath);
+      if (info.size > options.maxBytes) throw codedError('too_large', `Dependency exceeds maxBytes (${info.size} > ${options.maxBytes})`);
+      const buffer = await readFile(filePath);
+      if (buffer.length > options.maxBytes) throw codedError('too_large', `Dependency exceeds maxBytes (${buffer.length} > ${options.maxBytes})`);
       return { buffer, contentType: '', finalUrl: url, url };
     }
     checkRemote(url);
@@ -138,6 +142,7 @@ export function formatCatalog() {
       'glTF, OBJ, STL, and PLY are converted locally to self-contained GLB where supported.',
       'FBX, DAE, USD, BLEND, and other formats require a local Assimp or Blender converter.',
       'Detection does not imply that a proprietary format can be decoded.',
+      '.binz/OSGJS is detection-only: archive the opaque bytes if authorized, but do not expect GLB conversion.',
       'Remote glTF dependencies cannot use file: URLs; local conversion may use local dependencies.',
     ],
   };
