@@ -1,6 +1,6 @@
 {
   "name": "grabberanything",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "description": "AI-usable MCP server and CLI that discovers and grabs 3D models (normalized to GLB) and other web assets from any website.",
   "type": "module",
   "license": "MIT",

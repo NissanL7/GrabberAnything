@@ -264,7 +264,17 @@ step is: Settings → search "certificate" → *Install a certificate* /
 *CA certificate* (direct path on many phones: Security → Encryption &
 credentials), select the recorder app's CA file (usually in Downloads),
 name it, and confirm it appears under *User credentials*; then restart the
-capture in Chrome (Chrome trusts user CAs; some apps do not).
+capture in Chrome (Chrome trusts user CAs; some apps do not). Still seeing
+only `CONNECT` rows in the app's list (live-verified twice with Reqable)?
+Decryption is a separate switch on top of capture: in the recorder app open
+its HTTPS/certificate page (lock icon), turn **HTTPS decryption ON**, and
+use the app's *own* certificate-install button from there — in Android's
+install dialog pick the **CA certificate** type (not VPN/Wi-Fi). Then
+self-test before visiting the real site: start capture, open
+`https://example.com` in Chrome, and check the app's list — a `GET
+example.com` row proves decryption works; only `CONNECT` rows (or a Chrome
+certificate warning) means it is still off. Pages load normally either way
+via tunnel passthrough, so the live list check is the only reliable signal.
 Treat HAR files as private: they can contain session cookies/headers —
 ingest, then delete if you wish. (A certificate you installed for capture
 can be removed from system settings afterwards.)
