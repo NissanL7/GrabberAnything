@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { grabTempInbox } from '../src/email/temp-mail.js';
+import { appendTempCredentials, grabTempInbox } from '../src/email/temp-mail.js';
 import { analyzeJavaScript } from '../src/analysis/javascript.js';
 import { grab } from '../src/core/crawler.js';
 import { handleMcpMessage } from '../src/mcp/server.js';
@@ -181,4 +181,97 @@ test('E16: HAR ingest counts are recorded in grab stats and the manifest', async
       assert.equal(manifest.stats.har.entriesIngested, 1);
     });
   });
+});
+
+test('E06: newly created credentials files are owner-only (0600) on POSIX', async (t) => {
+  if (process.platform === 'win32') { t.skip('POSIX only'); return; }
+  await withTempDir(async (dir) => {
+    const file = path.join(dir, 'saved_emails.txt');
+    await appendTempCredentials(file, { address: 'a@mail.test', password: 'pw' });
+    const info = await stat(file);
+    assert.equal(info.mode & 0o777, 0o600);
+  });
+});
+
+test('E32: zero messages without a watch window carries an empty_result_ambiguous unknown (ok stays true)', async () => {
+  await withMockProvider({ messages: [] }, async (base) => {
+    await withTempDir(async (dir) => {
+      const result = await grabTempInbox({
+        baseUrl: base, address: 'empty@mail.test', password: 'pw',
+        createIfMissing: true, outDir: dir,
+      });
+      assert.equal(result.ok, true);
+      assert.equal(result.stats.messages, 0);
+      assert.ok(result.unknowns.some((u) => u.code === 'empty_result_ambiguous'));
+      const manifest = JSON.parse(await readFile(result.manifestPath, 'utf8'));
+      assert.ok(manifest.unknowns.some((u) => u.code === 'empty_result_ambiguous'));
+      assert.ok(!JSON.stringify(manifest).includes('pw-secret'));
+    });
+  });
+});
+
+test('E21: snake_case download_url attachment references are honored', async () => {
+  const PDF = Buffer.from('%PDF-1.4 snake-case attachment');
+  const accounts = new Map();
+  const server = http.createServer(async (req, res) => {
+    const send = (status, obj, type = 'application/json') => {
+      res.writeHead(status, { 'content-type': type });
+      res.end(typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj));
+    };
+    const readBody = () => new Promise((resolve) => {
+      let data = '';
+      req.on('data', (c) => { data += c; });
+      req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
+    });
+    if (req.method === 'POST' && req.url === '/accounts') {
+      const body = await readBody();
+      accounts.set(body.address, body.password);
+      return send(201, { id: 'acc-1', address: body.address });
+    }
+    if (req.method === 'POST' && req.url === '/token') {
+      const body = await readBody();
+      if (accounts.get(body.address) !== body.password) return send(401, { message: 'bad credentials' });
+      return send(200, { token: 'secret-token' });
+    }
+    if (req.headers.authorization !== 'Bearer secret-token') return send(401, { message: 'unauthorized' });
+    if (req.method === 'GET' && req.url === '/messages') {
+      return send(200, { 'hydra:member': [{ id: 'm1', subject: 'hi', from: { address: 'a@example.test' } }], 'hydra:totalItems': 1 });
+    }
+    if (req.method === 'GET' && req.url === '/messages/m1') {
+      return send(200, { id: 'm1', subject: 'hi', from: { address: 'a@example.test' }, attachments: [{ id: 'a1', filename: 'report.pdf', download_url: '/dl/report.pdf' }] });
+    }
+    if (req.method === 'GET' && req.url === '/sources/m1') return send(200, EML, 'text/plain');
+    if (req.method === 'GET' && req.url === '/dl/report.pdf') return send(200, PDF, 'application/pdf');
+    return send(404, { message: 'not found' });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    await withTempDir(async (dir) => {
+      const result = await grabTempInbox({
+        baseUrl: base, address: 'att@mail.test', password: 'pw-secret',
+        createIfMissing: true, outDir: dir,
+      });
+      assert.equal(result.ok, true);
+      assert.equal(result.messages.length, 1);
+      assert.equal(result.messages[0].attachments.length, 1);
+      assert.equal(result.messages[0].attachments[0].filename, 'report.pdf');
+      assert.equal(result.messages[0].attachments[0].status, 'downloaded');
+      assert.ok(!result.limitations.some((l) => l.code === 'attachment_fetch_failed'));
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('E13: concatenated endpoints are reported at concat-prefix confidence', () => {
+  const result = analyzeJavaScript(
+    "fetch('/api/items/' + id);\nconst p = '/mail/' + id;\n",
+    'https://app.test/static/app.js',
+  );
+  const ep = result.endpoints.find((e) => e.confidence === 'concat-prefix');
+  assert.ok(ep, 'expected a concat-prefix endpoint');
+  assert.equal(new URL(ep.url).pathname, '/api/items/');
+  assert.ok(result.routes.some((r) => r.path === '/mail/' && r.confidence === 'concat-prefix'));
 });

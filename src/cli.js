@@ -257,7 +257,7 @@ async function runTempMail(subcommand, options, json) {
     const result = evidence('temp-mail-inbox', address, {
       provider, address, generated,
       outDir: grabbed.outDir, manifestPath: grabbed.manifestPath,
-      messages: grabbed.messages, stats: grabbed.stats,
+      messages: grabbed.messages, stats: grabbed.stats, unknowns: grabbed.unknowns,
     }, { limitations: grabbed.limitations, stats: grabbed.stats });
     if (!grabbed.ok) {
       result.ok = false;

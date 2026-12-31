@@ -86,13 +86,17 @@ function assertCsvSafe(field, label) {
   }
 }
 
-/** Append to a `saved_emails.txt`-format credentials file (email,password per line). */
+/**
+ * Append to a `saved_emails.txt`-format credentials file (email,password per
+ * line). New files are created owner-only (mode 0o600 on POSIX) because the
+ * lines are plaintext passwords; existing files keep their permissions.
+ */
 export async function appendTempCredentials(filePath, { address, password }) {
   assertCsvSafe(address, 'address');
   assertCsvSafe(password, 'password');
   const target = path.resolve(filePath || TEMP_CREDENTIALS_FILE);
   await mkdir(path.dirname(target), { recursive: true });
-  await appendFile(target, `${address},${password}\n`, 'utf8');
+  await appendFile(target, `${address},${password}\n`, { encoding: 'utf8', mode: 0o600 });
   return target;
 }
 
@@ -326,9 +330,14 @@ export async function fetchProviderMessageSource({ baseUrl = DEFAULT_PROVIDER_BA
   return text;
 }
 
+/** Attachment download reference across provider dialects (camelCase, snake_case, or id-based). */
+function attachmentDownloadRef(attachment) {
+  return attachment?.downloadUrl || attachment?.download_url || attachment?.downloadURL || null;
+}
+
 export async function downloadProviderAttachment({ baseUrl = DEFAULT_PROVIDER_BASE_URL, token, attachment, timeoutMs = 20000, fetchImpl = fetch } = {}) {
-  const pathname = attachment?.downloadUrl || (attachment?.id ? `/attachments/${encodeURIComponent(String(attachment.id))}` : null);
-  if (!pathname) throw tempError('invalid_option', 'Attachment has neither downloadUrl nor id');
+  const pathname = attachmentDownloadRef(attachment) || (attachment?.id ? `/attachments/${encodeURIComponent(String(attachment.id))}` : null);
+  if (!pathname) throw tempError('invalid_option', 'Attachment has no download URL (downloadUrl/download_url) and no id');
   const res = await providerFetch(providerUrl(baseUrl, pathname), { token, timeoutMs, fetchImpl });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
@@ -374,6 +383,7 @@ export async function grabTempInbox({
   const { token, accountId } = await openProviderMailbox({ baseUrl, address, password, createIfMissing, timeoutMs, fetchImpl });
   const root = path.resolve(outDir);
   const limitations = [];
+  const unknowns = [];
   const messages = [];
   let listed = await listProviderMessagesDetailed({ baseUrl, token, maxMessages, timeoutMs, fetchImpl });
   if (watchSeconds > 0) {
@@ -396,6 +406,16 @@ export async function grabTempInbox({
     }
   }
   const summaries = listed.messages;
+  if (summaries.length === 0 && !(watchSeconds > 0)) {
+    // A legitimately empty mailbox is a successful grab, but "0 messages"
+    // without waiting is ambiguous — mail may simply not have arrived yet.
+    // Say so as an explicit unknown instead of letting ok:true imply
+    // "definitely no mail".
+    unknowns.push({
+      code: 'empty_result_ambiguous',
+      message: '0 messages fetched without a watch window: the mailbox may be empty, or mail may not have arrived yet. Use watchSeconds/--watch-seconds to wait for delivery before concluding it is empty.',
+    });
+  }
   if (listed.truncated) {
     limitations.push({
       code: 'messages_truncated',
@@ -430,8 +450,9 @@ export async function grabTempInbox({
         const classified = classifyUrl(`https://provider.invalid/${filename}`);
         const category = classified.category === 'other' || classified.category === 'unknown' ? 'data' : classified.category;
         const ext = extensionOf(`https://provider.invalid/${filename}`) || classified.format || 'bin';
-        const attUrl = attachment.downloadUrl && /^https?:\/\//i.test(attachment.downloadUrl)
-          ? attachment.downloadUrl
+        const downloadRef = attachmentDownloadRef(attachment);
+        const attUrl = downloadRef && /^https?:\/\//i.test(downloadRef)
+          ? downloadRef
           : providerUrl(baseUrl, `/attachments/${encodeURIComponent(String(attachment.id || filename))}`);
         const attRel = relativeAssetPath(attUrl, category, ext === 'unknown' ? 'bin' : ext);
         if (!dryRun) await writeAtomicFile(resolveInside(root, attRel), downloaded.buffer);
@@ -472,6 +493,7 @@ export async function grabTempInbox({
     },
     messages,
     limitations,
+    unknowns,
   };
   let manifestPath = null;
   if (!dryRun) {
@@ -487,6 +509,7 @@ export async function grabTempInbox({
     manifestPath,
     messages,
     limitations,
+    unknowns,
     stats: manifest.stats,
   };
 }

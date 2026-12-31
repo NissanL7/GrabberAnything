@@ -11,7 +11,7 @@ import { auditGrab } from '../analysis/report.js';
 import { analyzeJavaScriptTarget } from '../analysis/javascript.js';
 import { runInstallationChecks } from '../core/healthcheck.js';
 
-const VERSION = '0.5.1';
+const VERSION = '0.5.2';
 const PROTOCOL_VERSION = '2024-11-05';
 const MODERN_PROTOCOL_VERSION = '2026-07-28';
 const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
@@ -242,7 +242,7 @@ async function executeTool(name, args) {
     const result = evidence('check_temp_inbox', args.address, {
       provider, address: args.address,
       outDir: grabbed.outDir, manifestPath: grabbed.manifestPath,
-      messages: grabbed.messages, stats: grabbed.stats,
+      messages: grabbed.messages, stats: grabbed.stats, unknowns: grabbed.unknowns,
     }, { limitations: grabbed.limitations, stats: grabbed.stats });
     if (!grabbed.ok) {
       result.ok = false;
