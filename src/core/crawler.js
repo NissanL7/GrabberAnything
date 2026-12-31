@@ -334,9 +334,12 @@ export class Grabber {
           error.code = 'har_too_large';
           throw error;
         }
-        const { entries, total, truncated } = extractHarEntries(await readFile(harFile, 'utf8'));
-        this.harInfo = { entriesIngested: entries.length, totalEntries: total, truncated };
+        const { entries, total, truncated, connectCount } = extractHarEntries(await readFile(harFile, 'utf8'));
+        this.harInfo = { entriesIngested: entries.length, totalEntries: total, truncated, connectEntries: connectCount };
         if (truncated) this.addLimitation('har_truncated', 'HAR capture exceeded the entry cap; only the first entries were ingested');
+        if (entries.length === 0 && connectCount > 0) {
+          this.addLimitation('har_connect_only', 'HAR capture contains only CONNECT tunnels and no decrypted HTTP requests: HTTPS decryption was not active while recording. Enable HTTPS capture in your recorder app (install and trust its CA certificate), reopen the site, and export again — a usable HAR shows GET/POST entries with paths, not only CONNECT.', { connectEntries: connectCount });
+        }
         await this.ingestCapturedUrls(entries, 'har', target);
       } catch (error) {
         const info = errorInfo(error, 'har_import_failed');

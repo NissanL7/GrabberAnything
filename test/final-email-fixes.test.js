@@ -176,7 +176,7 @@ test('E16: HAR ingest counts are recorded in grab stats and the manifest', async
       }));
       const result = await grab(`${base}/`, { outDir: path.join(dir, 'grabbed'), harPath, retries: 0, respectRobots: false });
       assert.equal(result.ok, true);
-      assert.deepEqual(result.stats.har, { entriesIngested: 1, totalEntries: 1, truncated: false });
+      assert.deepEqual(result.stats.har, { entriesIngested: 1, totalEntries: 1, truncated: false, connectEntries: 0 });
       const manifest = JSON.parse(await readFile(result.data.manifestPath, 'utf8'));
       assert.equal(manifest.stats.har.entriesIngested, 1);
     });
@@ -332,6 +332,46 @@ test('bot_challenge: challenge-only capture reports that the app was never reach
       assert.equal(result.data.discovered.length, 0);
       assert.ok(result.data.limitations.some((l) => l.code === 'bot_challenge'));
       assert.ok(result.data.limitations.some((l) => l.code === 'bot_challenge_assets_skipped'));
+    });
+  });
+});
+
+test('har_connect_only: a HAR with only CONNECT tunnels is reported explicitly, not silently empty', async () => {
+  await withTempDir(async (dir) => {
+    await withServer({
+      '/': route('text/html', '<html><body>landing</body></html>'),
+    }, async (base) => {
+      const harPath = path.join(dir, 'capture.har');
+      await writeFile(harPath, harFile([
+        { request: { method: 'CONNECT', url: 'https://temp-mail.org' }, response: { status: 200, content: { mimeType: '' } } },
+        { request: { method: 'CONNECT', url: 'https://cdn.jsdelivr.net' }, response: { status: 200, content: { mimeType: '' } } },
+      ]));
+      const result = await grab(`${base}/`, { outDir: path.join(dir, 'grabbed'), harPath, retries: 0, respectRobots: false });
+      assert.equal(result.data.discovered.length, 0);
+      assert.deepEqual(result.stats.har, { entriesIngested: 0, totalEntries: 2, truncated: false, connectEntries: 2 });
+      const lim = result.data.limitations.find((l) => l.code === 'har_connect_only');
+      assert.ok(lim, 'expected har_connect_only limitation');
+      assert.match(lim.message, /HTTPS decryption was not active/);
+    });
+  });
+});
+
+test('har_connect_only: CONNECT tunnels beside real requests do not trigger it', async () => {
+  await withTempDir(async (dir) => {
+    await withServer({
+      '/': route('text/html', '<html><body>landing</body></html>'),
+      '/hero.png': route('image/png', PNG),
+    }, async (base) => {
+      const harPath = path.join(dir, 'capture.har');
+      await writeFile(harPath, harFile([
+        { request: { method: 'CONNECT', url: 'https://cdn.jsdelivr.net' }, response: { status: 200, content: { mimeType: '' } } },
+        { request: { method: 'GET', url: `${base}/hero.png` }, response: { status: 200, content: { mimeType: 'image/png' } } },
+      ]));
+      const result = await grab(`${base}/`, { outDir: path.join(dir, 'grabbed'), harPath, retries: 0, respectRobots: false });
+      assert.ok(!result.data.limitations.some((l) => l.code === 'har_connect_only'));
+      assert.equal(result.stats.har.entriesIngested, 1);
+      assert.equal(result.stats.har.connectEntries, 1);
+      assert.ok(result.data.assets.some((a) => a.url.endsWith('/hero.png') && a.status === 'downloaded'));
     });
   });
 });

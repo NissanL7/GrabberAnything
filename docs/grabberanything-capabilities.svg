@@ -6,7 +6,7 @@
   <text x="50" y="118" font-size="27" fill="#A9C4F5">What can it do?  AI-usable web asset grabber with a GLB-first 3D pipeline</text>
   <rect x="1320" y="36" width="240" height="74" rx="16" fill="#2563EB"/>
   <text x="1440" y="82" font-size="26" font-weight="bold" fill="#FFFFFF" text-anchor="middle">CLI + MCP + API</text>
-  <text x="1440" y="134" font-size="21" fill="#7FA0D8" text-anchor="middle">v0.5.5 · Node 22+</text>
+  <text x="1440" y="134" font-size="21" fill="#7FA0D8" text-anchor="middle">v0.5.6 · Node 22+</text>
 
   <!-- Card 1 -->
   <rect x="40" y="175" width="750" height="168" rx="18" fill="#FFFFFF" stroke="#D7DEE8" stroke-width="2"/>

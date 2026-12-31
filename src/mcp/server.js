@@ -11,7 +11,7 @@ import { auditGrab } from '../analysis/report.js';
 import { analyzeJavaScriptTarget } from '../analysis/javascript.js';
 import { runInstallationChecks } from '../core/healthcheck.js';
 
-const VERSION = '0.5.5';
+const VERSION = '0.5.6';
 const PROTOCOL_VERSION = '2024-11-05';
 const MODERN_PROTOCOL_VERSION = '2026-07-28';
 const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
