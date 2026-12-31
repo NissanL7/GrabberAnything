@@ -46,7 +46,9 @@ inspect a 3D file, or convert a model to GLB.
    static-only and never executes code; endpoints built from variables or
    runtime config remain unknowns. Recorded HAR captures (`--har` /
    `options.harPath`) can be ingested like CDP traffic when a live browser
-   session is unavailable.
+   session is unavailable — including HAR files recorded on mobile with an
+   on-device capture app (e.g. Reqable) when the user has no desktop browser.
+   Treat HAR files as private: they can contain session cookies.
 
 ## Email and disposable-inbox sites
 

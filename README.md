@@ -244,6 +244,18 @@ challenge infrastructure. GrabberAnything skips those URLs as non-content
 assets and reports `bot_challenge_assets_skipped` — or, when nothing else
 was reachable, `bot_challenge` ("app never reached"). It does not solve
 challenges: capture from your own normal browser profile/session instead.
+
+**No desktop? Capture on mobile instead.** DevTools/CDP need a desktop
+browser, but a HAR can be recorded entirely on a phone: use an on-device
+HTTPS capture app (e.g. Reqable on Android/iOS — follow its in-app
+certificate/capture setup), open the site in your normal browser, generate
+and open the inbox once, stop the capture, and export the session as HAR.
+Then either upload the `.har` file to your AI/tooling environment for
+`ga grab <url> --har <file.har>`, or run GrabberAnything on the phone itself
+via Termux (`pkg install nodejs-lts git`, clone the repo, `npm install`).
+Treat HAR files as private: they can contain session cookies/headers —
+ingest, then delete if you wish. (A certificate you installed for capture
+can be removed from system settings afterwards.)
 Limits stay explicit: the tool never
 signs up, solves challenges, or bypasses robots.txt,
 authentication, or expiry — endpoints that expire or refuse the fetch appear
