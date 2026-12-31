@@ -9,8 +9,9 @@ import {
 } from '../email/temp-mail.js';
 import { auditGrab } from '../analysis/report.js';
 import { analyzeJavaScriptTarget } from '../analysis/javascript.js';
+import { runInstallationChecks } from '../core/healthcheck.js';
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const PROTOCOL_VERSION = '2024-11-05';
 const MODERN_PROTOCOL_VERSION = '2026-07-28';
 const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
@@ -114,8 +115,12 @@ export const TOOL_DEFINITIONS = Object.freeze([
   {
     name: 'doctor',
     title: 'Check GrabberAnything runtime and converters',
-    description: 'Check Node.js capabilities and whether Assimp, Blender, or fbx2gltf is available on PATH.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Check Node.js capabilities and whether Assimp, Blender, or fbx2gltf is available on PATH. With deep:true, also run the full installation check (entry files, dependency resolution, version consistency) — use it to verify the plugin install is healthy before grabbing.',
+    inputSchema: {
+      type: 'object',
+      properties: { deep: { type: 'boolean', description: 'Run full installation checks in addition to runtime checks' } },
+      additionalProperties: true,
+    },
   },
   {
     name: 'generate_temp_address',
@@ -258,14 +263,19 @@ async function executeTool(name, args) {
       const result = spawnSync(command, ['--version'], { stdio: 'ignore', timeout: 3000 });
       return { command, available: !result.error && result.status === 0 };
     });
-    return evidence('doctor', 'runtime', {
+    const data = {
       node: process.version,
       fetch: typeof fetch === 'function',
       webSocket: typeof WebSocket === 'function',
       platform: `${process.platform} ${process.arch}`,
       converters,
       formats: formatCatalog(),
-    });
+    };
+    if (args.deep === true) {
+      // No subprocess probe needed: this call arriving proves stdio works.
+      data.installation = await runInstallationChecks({ probeMcp: false });
+    }
+    return evidence('doctor', 'runtime', data);
   }
   throw new Error(`Unknown tool: ${name}`);
 }
