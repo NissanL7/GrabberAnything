@@ -235,7 +235,16 @@ browser makes those calls and the results are captured). Creating a mailbox
 
 If the mailbox only exists after JavaScript runs in a browser you control,
 use `--cdp-url` as described above; CDP captures of inbox API calls are
-followed the same way, and its session cookies are imported automatically. Limits stay explicit: the tool never
+followed the same way, and its session cookies are imported automatically.
+The same applies offline with `--har <file.har>` exported from your own
+browser's DevTools Network tab. One live-verified caveat (temp-mail.org,
+2026-12-31): from headless/datacenter browsers, Cloudflare serves a bot
+challenge instead of the app, so captures contain only `/cdn-cgi/`
+challenge infrastructure. GrabberAnything skips those URLs as non-content
+assets and reports `bot_challenge_assets_skipped` — or, when nothing else
+was reachable, `bot_challenge` ("app never reached"). It does not solve
+challenges: capture from your own normal browser profile/session instead.
+Limits stay explicit: the tool never
 signs up, solves challenges, or bypasses robots.txt,
 authentication, or expiry — endpoints that expire or refuse the fetch appear
 as limitations in the manifest, not empty successes. A runnable offline

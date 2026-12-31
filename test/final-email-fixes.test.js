@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appendTempCredentials, grabTempInbox } from '../src/email/temp-mail.js';
 import { analyzeJavaScript } from '../src/analysis/javascript.js';
@@ -289,5 +289,49 @@ test('E06: appending tightens a pre-existing world-readable credentials file to 
     const text = await readFile(file, 'utf8');
     assert.ok(text.includes('old@mail.test,oldpw'));
     assert.ok(text.includes('new@mail.test,newpw'));
+  });
+});
+
+function harFile(entries) {
+  return JSON.stringify({ log: { entries } });
+}
+
+test('bot_challenge: /cdn-cgi/ capture noise is skipped while real assets still land', async () => {
+  await withTempDir(async (dir) => {
+    await withServer({
+      '/': route('text/html', '<html><body>landing</body></html>'),
+      '/hero.png': route('image/png', PNG),
+    }, async (base) => {
+      const harPath = path.join(dir, 'capture.har');
+      await writeFile(harPath, harFile([
+        { request: { method: 'GET', url: `${base}/cdn-cgi/challenge-platform/scripts/jsd/main.js` }, response: { status: 403, content: { mimeType: 'text/javascript' } } },
+        { request: { method: 'GET', url: `${base}/cdn-cgi/styles/cf.errors.css` }, response: { status: 403, content: { mimeType: 'text/css' } } },
+        { request: { method: 'GET', url: `${base}/hero.png` }, response: { status: 200, content: { mimeType: 'image/png' } } },
+      ]));
+      const result = await grab(`${base}/`, { outDir: path.join(dir, 'grabbed'), harPath, retries: 0, respectRobots: false });
+      assert.equal(result.ok, true);
+      assert.ok(!result.data.discovered.some((a) => a.url.includes('/cdn-cgi/')), 'challenge infrastructure must not be reported as site assets');
+      assert.ok(result.data.assets.some((a) => a.url.endsWith('/hero.png') && a.status === 'downloaded'));
+      assert.ok(result.data.limitations.some((l) => l.code === 'bot_challenge_assets_skipped'));
+      assert.ok(!result.data.limitations.some((l) => l.code === 'bot_challenge'), 'app was reached, so no strong bot_challenge limitation');
+    });
+  });
+});
+
+test('bot_challenge: challenge-only capture reports that the app was never reached', async () => {
+  await withTempDir(async (dir) => {
+    await withServer({
+      '/': route('text/html', '<html><body>landing</body></html>'),
+    }, async (base) => {
+      const harPath = path.join(dir, 'capture.har');
+      await writeFile(harPath, harFile([
+        { request: { method: 'GET', url: `${base}/cdn-cgi/challenge-platform/scripts/jsd/main.js` }, response: { status: 403, content: { mimeType: 'text/javascript' } } },
+        { request: { method: 'GET', url: `${base}/cdn-cgi/images/cf-icon.png` }, response: { status: 403, content: { mimeType: 'image/png' } } },
+      ]));
+      const result = await grab(`${base}/`, { outDir: path.join(dir, 'grabbed'), harPath, retries: 0, respectRobots: false });
+      assert.equal(result.data.discovered.length, 0);
+      assert.ok(result.data.limitations.some((l) => l.code === 'bot_challenge'));
+      assert.ok(result.data.limitations.some((l) => l.code === 'bot_challenge_assets_skipped'));
+    });
   });
 });
