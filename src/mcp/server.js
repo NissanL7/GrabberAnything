@@ -4,7 +4,7 @@ import { grab, discover, grabUrl } from '../core/crawler.js';
 import { convertTarget, formatCatalog, inspectTarget } from '../core/target.js';
 import { compactJson, evidence, failure } from '../core/evidence.js';
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const PROTOCOL_VERSION = '2024-11-05';
 const MODERN_PROTOCOL_VERSION = '2026-07-28';
 const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
@@ -37,6 +37,7 @@ const optionProperties = {
   include: { type: 'array', items: { type: 'string' }, description: 'URL regular expressions to include for discovered assets; the seed page remains eligible' },
   exclude: { type: 'array', items: { type: 'string' }, description: 'URL regular expressions to exclude' },
   converter: { type: 'string', enum: ['auto', 'assimp', 'none'] },
+  headers: { type: 'object', additionalProperties: { type: 'string' }, description: 'Extra request headers, e.g. a Cookie header for a temp-inbox session the user already owns in their browser; values are never echoed in results' },
 };
 
 const targetOptionsSchema = {

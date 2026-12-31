@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { classifyUrl, sniff } from '../src/formats/detect.js';
@@ -142,6 +143,67 @@ test('grabbing a temp-mail style inbox archives messages, API JSON, and body ass
       assert.ok(result.data.assets.some((asset) => asset.url.endsWith('/attachments/report.pdf')));
     });
   });
+});
+
+test('JS extraction finds concatenated, constant, and EventSource inbox endpoints', () => {
+  const assets = extractJsAssets([
+    'fetch("/api/" + "inbox");',
+    'const INBOX_API = "/api/mailbox/list";',
+    'const stream = new EventSource("/api/inbox/stream");',
+    'const label = "/apiary/bees";',
+  ].join('\n'), 'https://inbox.test/assets/app.js');
+  const urls = assets.map((asset) => asset.url);
+  assert.ok(urls.includes('https://inbox.test/api/inbox'), urls.join(','));
+  assert.ok(urls.includes('https://inbox.test/api/mailbox/list'), urls.join(','));
+  assert.ok(urls.includes('https://inbox.test/api/inbox/stream'), urls.join(','));
+  assert.ok(!urls.includes('https://inbox.test/apiary/bees'));
+});
+
+test('inbox JSON href/link fields are followed as message downloads', () => {
+  const assets = extractManifestAssets(JSON.stringify({
+    messages: [{ href: '/mail/download/7', link: '/mail/welcome2.eml' }],
+  }), 'https://inbox.test/api/inbox', 'json');
+  const urls = assets.map((asset) => asset.url);
+  assert.ok(urls.includes('https://inbox.test/mail/download/7'), urls.join(','));
+  assert.ok(urls.includes('https://inbox.test/mail/welcome2.eml'), urls.join(','));
+});
+
+test('session-cookie inbox: cookie jar and Referer carry the mailbox session', async () => {
+  // Mirrors a real temp-mail site: the homepage issues the mailbox cookie,
+  // the polled API and the .eml download reject requests without it, and
+  // the API also expects the referring script page. Before the cookie-jar /
+  // Referer fix every one of these returned 401/403 and the grab failed.
+  const server = http.createServer((req, res) => {
+    const send = (status, type, body, extra = {}) => { res.writeHead(status, { 'content-type': type, ...extra }); res.end(body); };
+    const authed = /(?:^|;\s*)mailbox=sess-1(?:;|$)/.test(req.headers.cookie || '');
+    if (req.url === '/') return send(200, 'text/html', '<script src="/assets/app.js"></script>', { 'set-cookie': 'mailbox=sess-1; Path=/; HttpOnly' });
+    if (req.url === '/assets/app.js') return send(200, 'text/javascript', 'fetch("/api/inbox")');
+    if (req.url === '/api/inbox') {
+      if (!authed) return send(401, 'application/json', '{"error":"session required"}');
+      if (!String(req.headers.referer || '').includes('/assets/app.js')) return send(403, 'application/json', '{"error":"referer required"}');
+      return send(200, 'application/json', JSON.stringify({ messages: [{ subject: 'Hi', download_url: '/mail/welcome.eml' }] }));
+    }
+    if (req.url === '/mail/welcome.eml') {
+      if (!authed) return send(401, 'text/plain', 'no session');
+      return send(200, 'message/rfc822', EML);
+    }
+    return send(404, 'text/plain', 'not found');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    await withTempDir(async (outDir) => {
+      const result = await grab(`${base}/`, { outDir, retries: 0, respectRobots: false, types: ['email', 'data'] });
+      assert.equal(result.ok, true, JSON.stringify(result.data?.limitations));
+      const eml = result.data.assets.find((asset) => asset.url.endsWith('/mail/welcome.eml'));
+      assert.equal(eml.status, 'downloaded');
+      assert.equal(eml.category, 'email');
+      assert.ok(result.data.assets.some((asset) => asset.url.endsWith('/api/inbox') && asset.status === 'downloaded'));
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 test('grab-url downloads a single .eml message as an email asset', async () => {

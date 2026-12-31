@@ -206,9 +206,21 @@ Discovery handles this pattern end to end:
   even without a file extension, and the payload is sniffed into `email/`
   when it is really a message.
 
+**Sessions and cookies.** Real temp-mail inboxes issue a mailbox session
+cookie when the page loads and reject API/message requests that arrive
+without it. GrabberAnything keeps a per-origin cookie jar for the whole run
+(discovery through download), sends the referring page as `Referer`, and —
+with `--cdp-url` — imports the target origin's cookies from your own browser
+session. Without CDP you can pass your own session cookie explicitly, e.g.
+`--header "Cookie: name=value"` copied from your browser for a mailbox you
+created. Cookie/header values are never written to `manifest.json`. Still
+unsupported by design: creating an address, signing up or logging in for
+you, and POST-only polling endpoints without CDP (with CDP, your browser
+makes those calls and the results are captured).
+
 If the mailbox only exists after JavaScript runs in a browser you control,
 use `--cdp-url` as described above; CDP captures of inbox API calls are
-followed the same way. Limits stay explicit: the tool never creates
+followed the same way, and its session cookies are imported automatically. Limits stay explicit: the tool never creates
 disposable addresses, signs up, solves challenges, or bypasses robots.txt,
 authentication, or expiry — endpoints that expire or refuse the fetch appear
 as limitations in the manifest, not empty successes. A runnable offline

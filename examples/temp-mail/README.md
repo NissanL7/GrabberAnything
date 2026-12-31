@@ -39,6 +39,7 @@ What discovery follows on this page:
 | Stylesheet + CSS background image | `<link>` extraction, then deep CSS parsing |
 | Module script and import-map entry | `<script src>`, `type="importmap"` values |
 | Polled inbox JSON (`/api/inbox`, `/api/mail/${id}` prefix) | `fetch(...)` / template-literal extraction in JS; recorded as `data`/`json` so the response is parsed |
+| Mailbox session cookie | `GET /` sets `mailbox=fixture-session`; the API and `.eml` download return **401** without it. GrabberAnything's per-origin cookie jar carries it from the homepage through discovery and download, exactly like a browser session |
 | Message download (`/mail/welcome.eml`) | `<a download>` link, the JSON `download_url` field, and the `attachments[].url` field |
 | Images/links inside the message HTML body | HTML extraction over the JSON `html` field |
 | Links inside the `.eml` HTML part | Text parsing of the downloaded message |
@@ -69,7 +70,11 @@ to do otherwise.
 - Start with `discover` (or `--dry-run`) and read `limitations` before
   downloading anything.
 - If the inbox contents only appear after JavaScript runs in your browser,
-  capture your own session with `--cdp-url` (see the README's CDP section).
+  capture your own session with `--cdp-url` (see the README's CDP section);
+  the target origin's cookies are imported automatically so captured API
+  and message URLs can be downloaded. Alternatively pass your own session
+  cookie explicitly: `--header "Cookie: mailbox=..."` (value from your own
+  browser's devtools for the mailbox you created).
   GrabberAnything does not create disposable addresses, log in, solve
   challenges, or bypass access controls, and it will not fetch endpoints
   blocked by robots.txt or your `--include`/`--exclude` policy.

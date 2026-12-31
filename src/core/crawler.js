@@ -95,7 +95,14 @@ export class Grabber {
     this.limitNotified.clear();
     this.manifestPath = null;
     this.client.robotsCache.clear();
+    this.client.clearCookies?.();
     this.client.robotsWarnings.length = 0;
+  }
+
+  /** Referer of the page/resource that referenced this asset, like a browser. */
+  sourceHeaders(record) {
+    const referer = record?.sourceUrl && isHttpUrl(record.sourceUrl) ? record.sourceUrl : this.targetUrl;
+    return referer && isHttpUrl(referer) ? { headers: { Referer: referer } } : {};
   }
 
   addLimitation(code, message, details = {}) {
@@ -200,7 +207,7 @@ export class Grabber {
     if (record.format === 'js' && !this.options.deepJs) return;
     if (['gltf', 'json', 'mtl', 'xml', 'svg', 'dae', 'eml', 'mbox', 'emlx'].includes(record.format) && !this.options.followManifests) return;
     this.visitedText.add(record.url);
-    const response = await this.fetchText(record.url);
+    const response = await this.fetchText(record.url, this.sourceHeaders(record));
     if (!response) return;
     const detected = sniff(response.buffer, record.url, response.contentType);
     const format = response.contentType.includes('text/html')
@@ -257,6 +264,14 @@ export class Grabber {
     if (this.options.cdpUrl) {
       const captured = await captureWithCdp(target, this.options.cdpUrl, this.options.waitMs || 5000);
       for (const warning of captured.limitations) this.warnings.push(warning);
+      // A JS-shell inbox (temp-mail style) only works with the browser
+      // session that created the mailbox. Import its cookies for this run
+      // (your own browser, your own session) unless the user set one.
+      const hasCookieHeader = Object.keys(this.options.headers || {}).some((key) => key.toLowerCase() === 'cookie');
+      if (captured.cookies && !hasCookieHeader) {
+        this.options.headers = { ...this.options.headers, Cookie: captured.cookies };
+        this.client.headers = { ...this.client.headers, Cookie: captured.cookies };
+      }
       const records = [];
       for (const url of captured.urls) {
         if (url === target) continue;
@@ -380,7 +395,7 @@ export class Grabber {
     }
     let response;
     try {
-      response = await this.client.getBuffer(record.url);
+      response = await this.client.getBuffer(record.url, this.sourceHeaders(record));
     } catch (error) {
       return { ...base, status: 'failed', error: errorInfo(error) };
     }

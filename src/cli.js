@@ -37,6 +37,7 @@ Options:
       --exclude <regex>         Exclude matching URLs (including the seed)
       --cdp-url <ws-url>        Capture JS/WebGL requests through Chrome DevTools Protocol
       --wait <ms>               CDP capture wait time (default: 5000)
+      --header <name: value>   Extra request header (repeatable; e.g. "Cookie: ..." for your own session)
       --timeout <ms>            Request timeout (default: 20000)
       --retries <n>             Retry count (default: 2)
       --dry-run                 List planned downloads
@@ -56,7 +57,7 @@ const VALUE_FLAGS = new Map(Object.entries({
   '-c': 'concurrency', '--concurrency': 'concurrency', '--max-pages': 'maxPages',
   '--max-depth': 'maxDepth', '--max-assets': 'maxAssets', '--max-bytes': 'maxBytes', '--max-text-bytes': 'maxTextBytes',
   '--timeout': 'timeout', '--retries': 'retries', '--include': 'include', '--exclude': 'exclude',
-  '--cdp-url': 'cdpUrl', '--wait': 'waitMs', '--converter': 'converter', '--user-agent': 'userAgent',
+  '--cdp-url': 'cdpUrl', '--wait': 'waitMs', '--converter': 'converter', '--user-agent': 'userAgent', '--header': '__headers',
 }));
 const BOOL_FLAGS = new Map(Object.entries({
   '--crawl-pages': 'crawlPages', '--same-domain': 'sameDomain', '--sitemap': 'sitemap',
@@ -75,7 +76,7 @@ function booleanFlagValue(flag, value) {
 }
 
 function setValueOption(options, key, value) {
-  if ((key === 'include' || key === 'exclude') && options[key] !== undefined) {
+  if ((key === 'include' || key === 'exclude' || key === '__headers') && options[key] !== undefined) {
     options[key] = [...(Array.isArray(options[key]) ? options[key] : [options[key]]), value];
   } else options[key] = value;
 }
@@ -116,6 +117,16 @@ export function parseArgs(argv) {
   const splitList = (value) => (Array.isArray(value) ? value : [value]).flatMap((item) => String(item).split(',')).map((item) => item.trim()).filter(Boolean);
   if (options.include) options.include = splitList(options.include);
   if (options.exclude) options.exclude = splitList(options.exclude);
+  if (options.__headers) {
+    const headers = {};
+    for (const raw of options.__headers) {
+      const idx = String(raw).indexOf(':');
+      if (idx < 1) throw new Error(`Invalid --header (expected "Name: value"): ${raw}`);
+      headers[String(raw).slice(0, idx).trim()] = String(raw).slice(idx + 1).trim();
+    }
+    options.headers = { ...(options.headers || {}), ...headers };
+    delete options.__headers;
+  }
   if (options.waitMs != null) options.waitMs = Number(options.waitMs);
   return { command, options: { ...options, json }, positional };
 }
